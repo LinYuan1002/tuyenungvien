@@ -1,0 +1,62 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { resolveServerSupabase } from "@/lib/supabase/resolve-client";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const rateSchema = z.object({
+  candidate_id: z.string().trim().min(1),
+  conversation_id: z.string().trim().optional().nullable(),
+  rating: z.enum(["helpful", "needs_improvement"]),
+  comment: z.string().trim().max(500).optional(),
+});
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function POST(request: NextRequest) {
+  const json = await request.json().catch(() => null);
+  const parsed = rateSchema.safeParse(json);
+
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: { code: "VALIDATION_ERROR", message: "Dữ liệu đánh giá AI không hợp lệ." },
+      },
+      { status: 400 }
+    );
+  }
+
+  const { candidate_id, conversation_id, rating, comment } = parsed.data;
+  let saved = false;
+
+  if (UUID_REGEX.test(candidate_id)) {
+    try {
+      const { supabase } = await resolveServerSupabase();
+      const { error } = await supabase.from("activities").insert({
+        candidate_id,
+        activity_type: "ai_screening",
+        title: `Đánh giá câu trả lời AI: ${rating === "helpful" ? "Hữu ích" : "Cần cải thiện"}`,
+        description: comment ?? null,
+        payload: {
+          rating,
+          conversation_id: conversation_id ?? null,
+        },
+      });
+      if (!error) saved = true;
+    } catch {
+      saved = false;
+    }
+  }
+
+  return NextResponse.json(
+    {
+      ok: true,
+      rating,
+      persistence: { saved },
+    },
+    { status: 200 }
+  );
+}

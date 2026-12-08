@@ -1,0 +1,184 @@
+{
+  "name": "Recruitment OS — Candidate Intake (Tokutei)",
+  "nodes": [
+    {
+      "id": "node-webhook-trigger",
+      "name": "Webhook: Candidate Intake",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "recruitment-os/candidate-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "node-validate",
+      "name": "Validate & Build Idempotency Key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300],
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body ?? $input.first().json;\nconst errors = [];\nif (!body.full_name || String(body.full_name).trim().length < 2) errors.push('full_name is required');\nif (!body.tokutei_sector || String(body.tokutei_sector).trim().length < 2) errors.push('tokutei_sector is required');\n\nconst idempotencyKey = body.idempotency_key || `n8n-${(body.email || body.phone || body.candidate_code || body.full_name || 'lead').toString().toLowerCase().replace(/[^a-z0-9]/g, '')}-${new Date().toISOString().slice(0, 10)}`;\n\nreturn [{\n  json: {\n    valid: errors.length === 0,\n    errors,\n    idempotency_key: idempotencyKey,\n    execution_id: $execution.id,\n    payload: {\n      idempotency_key: idempotencyKey,\n      workflow_execution_id: $execution.id,\n      source_channel: body.source_channel || 'n8n_intake',\n      candidate_code: body.candidate_code || undefined,\n      full_name: body.full_name,\n      full_name_kana: body.full_name_kana || null,\n      email: body.email || null,\n      phone: body.phone || null,\n      nationality: body.nationality || 'Vietnam',\n      jlpt_level: body.jlpt_level || 'NONE',\n      tokutei_sector: body.tokutei_sector,\n      tokutei_cert_passed: Boolean(body.tokutei_cert_passed),\n      location_status: body.location_status || 'vietnam',\n      current_prefecture: body.current_prefecture || null,\n      visa_expires_at: body.visa_expires_at || null,\n      notes: body.notes || null\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-if-valid",
+      "name": "IF Valid Input",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [720, 300],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.valid }}",
+              "value2": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-call-api",
+      "name": "Call Recruitment OS Intake API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, 220],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.RECRUITMENT_OS_API_URL }}/api/webhooks/n8n/candidate-intake",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-N8N-Webhook-Secret",
+              "value": "={{ $env.N8N_WEBHOOK_SECRET }}"
+            },
+            {
+              "name": "X-Idempotency-Key",
+              "value": "={{ $json.idempotency_key }}"
+            },
+            {
+              "name": "X-N8N-Execution-Id",
+              "value": "={{ $json.execution_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.payload }}",
+        "options": {
+          "timeout": 45000
+        }
+      }
+    },
+    {
+      "id": "node-respond-ok",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1240, 180],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "node-respond-error",
+      "name": "Respond Failure & Alert",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1240, 420],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, stage: 'n8n_workflow_error', executionId: $execution.id, error: $json.errors || $json.error || 'Workflow execution failed' } }}",
+        "options": {
+          "responseCode": 422
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Candidate Intake": {
+      "main": [
+        [
+          {
+            "node": "Validate & Build Idempotency Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Build Idempotency Key": {
+      "main": [
+        [
+          {
+            "node": "IF Valid Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Valid Input": {
+      "main": [
+        [
+          {
+            "node": "Call Recruitment OS Intake API",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Failure & Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Recruitment OS Intake API": {
+      "main": [
+        [
+          {
+            "node": "Respond Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Failure & Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "meta": {
+    "sanitized": true,
+    "note": "No secrets included. Configure RECRUITMENT_OS_API_URL and N8N_WEBHOOK_SECRET in n8n Environment Variables."
+  }
+}
