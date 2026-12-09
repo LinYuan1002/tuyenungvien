@@ -52,11 +52,14 @@ export interface JobOrderRow {
   order_code: string;
   title: string;
   company_name: string;
+  rso_name: string | null;
   tokutei_sector: string;
   prefecture: string;
+  city: string | null;
   required_jlpt: string;
   headcount: number;
   base_salary_jpy: number | null;
+  housing_support: boolean;
   status: string;
   deadline_at: string | null;
   created_at: string;
@@ -247,10 +250,10 @@ export async function fetchJobOrders(): Promise<QueryState<JobOrderRow[]>> {
     const { data, error } = await admin
       .from("job_orders")
       .select(
-        "id, order_code, title, company_name, tokutei_sector, prefecture, required_jlpt, headcount, base_salary_jpy, status, deadline_at, created_at"
+        "id, order_code, title, company_name, rso_name, tokutei_sector, prefecture, city, required_jlpt, headcount, base_salary_jpy, housing_support, status, deadline_at, created_at"
       )
       .order("created_at", { ascending: false })
-      .limit(50);
+      .limit(100);
 
     if (error) {
       throw classifyPostgrestError(error, "đơn tuyển");
