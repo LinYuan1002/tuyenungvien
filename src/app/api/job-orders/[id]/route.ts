@@ -43,6 +43,7 @@ const updateJobOrderSchema = z.object({
     .transform((v) => (v && v.length > 0 ? v : null))
     .optional(),
   required_jlpt: z.enum(JLPT_LEVELS).optional(),
+  accept_jft_basic: z.boolean().optional(),
   preferred_gender: z.enum(GENDER_OPTIONS).optional(),
   headcount: z.coerce.number().int().min(1).max(9999).optional(),
   base_salary_jpy: z
@@ -94,26 +95,46 @@ export async function PATCH(
       );
     }
 
-    const { preferred_gender, ...rest } = parsed.data;
+    const { preferred_gender, accept_jft_basic, ...rest } = parsed.data;
     const updates: Record<string, unknown> = Object.fromEntries(
       Object.entries(rest).filter(([, value]) => value !== undefined)
     );
 
-    if (preferred_gender !== undefined || (rest.tokutei_sector && !rest.title) || (rest.prefecture && !rest.title)) {
+    if (
+      preferred_gender !== undefined ||
+      accept_jft_basic !== undefined ||
+      rest.required_jlpt !== undefined ||
+      (rest.tokutei_sector && !rest.title) ||
+      (rest.prefecture && !rest.title)
+    ) {
       const { data: existing } = await ctx.supabase
         .from("job_orders")
-        .select("tokutei_sector, prefecture, requirements_json")
+        .select("tokutei_sector, prefecture, required_jlpt, requirements_json")
         .eq("id", idCheck.data)
         .maybeSingle();
 
-      if (preferred_gender !== undefined) {
+      if (
+        preferred_gender !== undefined ||
+        accept_jft_basic !== undefined ||
+        rest.required_jlpt === "JFT-Basic"
+      ) {
         const currentReq =
           existing?.requirements_json && typeof existing.requirements_json === "object"
             ? (existing.requirements_json as Record<string, unknown>)
             : {};
+        const nextJlpt =
+          rest.required_jlpt ?? (existing?.required_jlpt as string | undefined);
+        const nextAcceptJft =
+          nextJlpt === "JFT-Basic"
+            ? true
+            : accept_jft_basic !== undefined
+              ? accept_jft_basic
+              : Boolean(currentReq.accept_jft_basic);
+
         updates.requirements_json = {
           ...currentReq,
-          preferred_gender,
+          ...(preferred_gender !== undefined ? { preferred_gender } : {}),
+          accept_jft_basic: nextAcceptJft,
         };
       }
 

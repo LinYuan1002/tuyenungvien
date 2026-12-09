@@ -64,6 +64,7 @@ const createJobOrderSchema = z.object({
     .nullable()
     .transform((v) => (v && v.length > 0 ? v : null)),
   required_jlpt: z.enum(JLPT_LEVELS).default("N4"),
+  accept_jft_basic: z.boolean().default(false),
   preferred_gender: z.enum(GENDER_OPTIONS).default("any"),
   headcount: z.coerce
     .number()
@@ -179,6 +180,8 @@ export async function POST(request: NextRequest) {
         status: input.status,
         requirements_json: {
           preferred_gender: input.preferred_gender,
+          accept_jft_basic:
+            input.required_jlpt === "JFT-Basic" ? true : input.accept_jft_basic,
         },
         deadline_at: input.deadline_at,
         owner_id: ctx.user.id,

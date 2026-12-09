@@ -47,6 +47,22 @@ function getPreferredGender(job: JobOrderRow): GenderRequirement {
   return "any";
 }
 
+function getAcceptJftBasic(job: JobOrderRow): boolean {
+  if (job.required_jlpt === "JFT-Basic") return true;
+  return Boolean(job.requirements_json?.accept_jft_basic);
+}
+
+function formatLanguageRequirement(job: JobOrderRow): string {
+  const acceptJft = getAcceptJftBasic(job);
+  if (job.required_jlpt === "JFT-Basic") return "JFT-Basic";
+  if (acceptJft) {
+    return job.required_jlpt === "NONE"
+      ? "JFT-Basic"
+      : `${job.required_jlpt} / JFT-Basic`;
+  }
+  return job.required_jlpt;
+}
+
 interface FormState {
   order_code: string;
   rso_name: string;
@@ -54,6 +70,7 @@ interface FormState {
   prefecture: string;
   city: string;
   required_jlpt: string;
+  accept_jft_basic: boolean;
   preferred_gender: GenderRequirement;
   headcount: string;
   base_salary_jpy: string;
@@ -69,6 +86,7 @@ const DEFAULT_FORM: FormState = {
   prefecture: "Tokyo",
   city: "",
   required_jlpt: "N4",
+  accept_jft_basic: true,
   preferred_gender: "any",
   headcount: "2",
   base_salary_jpy: "200000",
@@ -137,6 +155,7 @@ export function JobOrdersClient({
       prefecture: job.prefecture,
       city: job.city ?? "",
       required_jlpt: job.required_jlpt,
+      accept_jft_basic: getAcceptJftBasic(job),
       preferred_gender: getPreferredGender(job),
       headcount: String(job.headcount),
       base_salary_jpy: job.base_salary_jpy ? String(job.base_salary_jpy) : "",
@@ -168,6 +187,8 @@ export function JobOrdersClient({
         prefecture: form.prefecture,
         city: form.city.trim() || null,
         required_jlpt: form.required_jlpt,
+        accept_jft_basic:
+          form.required_jlpt === "JFT-Basic" ? true : form.accept_jft_basic,
         preferred_gender: form.preferred_gender,
         headcount: Number(form.headcount),
         base_salary_jpy: form.base_salary_jpy.trim()
@@ -359,7 +380,7 @@ export function JobOrdersClient({
                       </td>
                       <td className="px-5 py-3.5 text-slate-700">
                         <div>
-                          {job.required_jlpt} · {job.headcount} người
+                          {formatLanguageRequirement(job)} · {job.headcount} người
                         </div>
                         {job.deadline_at && (
                           <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
@@ -571,16 +592,20 @@ export function JobOrdersClient({
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Yêu cầu JLPT <span className="text-rose-500">*</span>
+                    Yêu cầu tiếng Nhật (JLPT / JFT){" "}
+                    <span className="text-rose-500">*</span>
                   </label>
                   <select
                     value={form.required_jlpt}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextJlpt = e.target.value;
                       setForm((prev) => ({
                         ...prev,
-                        required_jlpt: e.target.value,
-                      }))
-                    }
+                        required_jlpt: nextJlpt,
+                        accept_jft_basic:
+                          nextJlpt === "JFT-Basic" ? true : prev.accept_jft_basic,
+                      }));
+                    }}
                     className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
                   >
                     {JLPT_LEVELS.map((level) => (
@@ -589,6 +614,22 @@ export function JobOrdersClient({
                       </option>
                     ))}
                   </select>
+                  {form.required_jlpt !== "JFT-Basic" && (
+                    <label className="mt-2 inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={form.accept_jft_basic}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            accept_jft_basic: e.target.checked,
+                          }))
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                      />
+                      Chấp nhận thêm JFT-Basic (hoặc tương đương)
+                    </label>
+                  )}
                 </div>
 
                 <div>
