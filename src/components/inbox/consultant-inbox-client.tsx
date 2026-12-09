@@ -1,12 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bot,
   CheckCircle2,
-  Globe,
+  Headphones,
   Languages,
+  Loader2,
   MessageSquarePlus,
   RefreshCw,
+  Search,
   Send,
   ShieldCheck,
   Sparkles,
@@ -78,9 +81,34 @@ const TARGET_LANGUAGES = [
   { code: "en", label: "English (EN)" },
 ];
 
+const CHANNEL_BADGE_MAP: Record<string, string> = {
+  website_chat: "Web Chat",
+  whatsapp: "WhatsApp",
+  messenger: "Messenger",
+  instagram: "Instagram",
+  zalo_oa: "Zalo OA",
+  telegram: "Telegram",
+  line: "LINE",
+};
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "UV";
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] ?? ""}${parts[parts.length - 1]![0] ?? ""}`.toUpperCase();
+}
+
+function formatShortTime(iso: string | null): string {
+  if (!iso) return "Mới";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+}
+
 export function ConsultantInboxClient() {
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [candidates, setCandidates] = useState<CandidateOption[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [activeThread, setActiveThread] = useState<ThreadSummary | null>(null);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
@@ -89,42 +117,72 @@ export function ConsultantInboxClient() {
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [aiDrafting, setAiDrafting] = useState(false);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  // Ban CSKH AI Standby Mode (when owner is busy)
+  const [aiStandbyMode, setAiStandbyMode] = useState(true);
 
   // Staff 2-way composer state (Vietnamese -> Candidate Language)
   const [staffReplyVi, setStaffReplyVi] = useState("");
   const [targetLang, setTargetLang] = useState("id");
 
-  // Website Chat inbound simulator (for testing Indonesian/Japanese candidate intake)
+  // Website Chat inbound simulator
   const [showSimulator, setShowSimulator] = useState(false);
   const [simCandidateId, setSimCandidateId] = useState("");
   const [simMessage, setSimMessage] = useState(
     "Halo Kak, saya dari Indonesia, sudah lulus JLPT N4 dan ingin daftar Tokutei Ginou bidang Kaigo. Apa saja syarat dan langkah selanjutnya?"
   );
 
-  const loadThreads = useCallback(async (selectId?: string) => {
-    setLoadingThreads(true);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
     try {
-      const res = await fetch("/api/inbox/threads", { cache: "no-store" });
-      const json = await res.json();
-      if (res.ok && json.ok) {
-        const list: ThreadSummary[] = json.data.threads ?? [];
-        const cands: CandidateOption[] = json.data.candidates ?? [];
-        setThreads(list);
-        setCandidates(cands);
-        if (!simCandidateId && cands[0]) {
-          setSimCandidateId(cands[0].id);
-        }
-        if (selectId) {
-          setSelectedThreadId(selectId);
-        } else if (!selectedThreadId && list[0]) {
-          setSelectedThreadId(list[0].id);
-        }
-      }
-    } finally {
-      setLoadingThreads(false);
+      const saved = window.localStorage.getItem("ro_cskh_ai_standby");
+      if (saved === "false") setAiStandbyMode(false);
+    } catch {
+      // ignore storage errors
     }
-  }, [selectedThreadId, simCandidateId]);
+  }, []);
+
+  function toggleAiStandby() {
+    setAiStandbyMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("ro_cskh_ai_standby", String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  const loadThreads = useCallback(
+    async (selectId?: string) => {
+      setLoadingThreads(true);
+      try {
+        const res = await fetch("/api/inbox/threads", { cache: "no-store" });
+        const json = await res.json();
+        if (res.ok && json.ok) {
+          const list: ThreadSummary[] = json.data.threads ?? [];
+          const cands: CandidateOption[] = json.data.candidates ?? [];
+          setThreads(list);
+          setCandidates(cands);
+          if (!simCandidateId && cands[0]) {
+            setSimCandidateId(cands[0].id);
+          }
+          if (selectId) {
+            setSelectedThreadId(selectId);
+          } else if (!selectedThreadId && list[0]) {
+            setSelectedThreadId(list[0].id);
+          }
+        }
+      } finally {
+        setLoadingThreads(false);
+      }
+    },
+    [selectedThreadId, simCandidateId]
+  );
 
   const loadThreadDetail = useCallback(async (threadId: string) => {
     setLoadingDetail(true);
@@ -154,6 +212,37 @@ export function ConsultantInboxClient() {
     }
   }, [selectedThreadId, loadThreadDetail]);
 
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, selectedThreadId]);
+
+  const filteredThreads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return threads;
+    return threads.filter((t) => {
+      const name = (t.candidate?.full_name ?? "Ứng viên").toLowerCase();
+      const code = (t.candidate?.candidate_code ?? "").toLowerCase();
+      const channel = (t.channel_code ?? "").toLowerCase();
+      const lang = (t.primary_language ?? "").toLowerCase();
+      return (
+        name.includes(q) ||
+        code.includes(q) ||
+        channel.includes(q) ||
+        lang.includes(q)
+      );
+    });
+  }, [threads, searchQuery]);
+
+  const activePendingDrafts = useMemo(
+    () =>
+      drafts.filter(
+        (d) =>
+          d.approval &&
+          (d.approval.status === "pending" || d.approval.status === "approved")
+      ),
+    [drafts]
+  );
+
   async function handleSimulateInbound(e: React.FormEvent) {
     e.preventDefault();
     if (!simCandidateId || !simMessage.trim()) return;
@@ -166,17 +255,22 @@ export function ConsultantInboxClient() {
         body: JSON.stringify({
           candidateId: simCandidateId,
           messageContent: simMessage,
-          generateAiDraft: true,
+          generateAiDraft: aiStandbyMode,
         }),
       });
       const json = await res.json();
       if (!res.ok || !json.ok) {
-        setBanner({ type: "err", text: json?.error?.message || "Không thể nhận tin nhắn Website Chat." });
+        setBanner({
+          type: "err",
+          text: json?.error?.message || "Không thể nhận tin nhắn Website Chat.",
+        });
       } else {
         setShowSimulator(false);
         setBanner({
           type: "ok",
-          text: `Đã nhận tin (${String(json.data.detectedLanguage).toUpperCase()}), tự động dịch sang Tiếng Việt và tạo bản nháp AI chờ duyệt!`,
+          text: aiStandbyMode
+            ? `Đã nhận tin (${String(json.data.detectedLanguage).toUpperCase()}), tự động dịch Tiếng Việt và Ban CSKH AI đã soạn sẵn câu trả lời chờ bạn duyệt!`
+            : `Đã nhận tin (${String(json.data.detectedLanguage).toUpperCase()}) và dịch sang Tiếng Việt.`,
         });
         await loadThreads(json.data.conversationId);
         await loadThreadDetail(json.data.conversationId);
@@ -185,6 +279,73 @@ export function ConsultantInboxClient() {
       setBanner({ type: "err", text: "Lỗi kết nối tới API Website Chat." });
     } finally {
       setBusyAction(false);
+    }
+  }
+
+  async function handleAiSuggestReply() {
+    if (!activeThread || !selectedThreadId) return;
+    const lastInbound = [...messages]
+      .reverse()
+      .find((m) => m.direction === "inbound");
+
+    if (!lastInbound) {
+      setBanner({
+        type: "err",
+        text: "Hội thoại chưa có tin nhắn đến nào từ ứng viên để AI gợi ý trả lời.",
+      });
+      return;
+    }
+
+    setAiDrafting(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/ai/consultant/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          candidateMessage: lastInbound.original_content,
+          candidateLanguageHint: activeThread.primary_language,
+          preferredReplyLanguage: targetLang,
+          tokuteiSector: activeThread.candidate?.tokutei_sector ?? null,
+          candidateContext: activeThread.candidate
+            ? {
+                fullName: activeThread.candidate.full_name,
+                nationality: activeThread.candidate.nationality,
+              }
+            : undefined,
+          recentHistory: messages.slice(-6).map((m) => ({
+            role: m.direction === "inbound" ? "candidate" : "staff",
+            content: m.original_content,
+          })),
+          persistDraft: Boolean(activeThread.candidate_id),
+          conversationId: selectedThreadId,
+          candidateId: activeThread.candidate_id ?? undefined,
+          triggerMessageId: lastInbound.id,
+        }),
+      });
+
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        setBanner({
+          type: "err",
+          text:
+            json?.error?.message ||
+            "Ban CSKH AI chưa thể soạn câu trả lời gợi ý lúc này.",
+        });
+      } else {
+        setBanner({
+          type: "ok",
+          text: `Ban Chuyên Viên AI đã soạn sẵn câu trả lời (${targetLang.toUpperCase()}) kèm bản dịch Tiếng Việt. Bấm "Duyệt & Gửi ngay" bên dưới để gửi cho ứng viên.`,
+        });
+        await loadThreadDetail(selectedThreadId);
+      }
+    } catch {
+      setBanner({
+        type: "err",
+        text: "Lỗi kết nối tới Ban Chuyên Viên AI.",
+      });
+    } finally {
+      setAiDrafting(false);
     }
   }
 
@@ -204,12 +365,15 @@ export function ConsultantInboxClient() {
       });
       const json = await res.json();
       if (!res.ok || !json.ok) {
-        setBanner({ type: "err", text: json?.error?.message || "Không thể dịch và tạo bản nháp." });
+        setBanner({
+          type: "err",
+          text: json?.error?.message || "Không thể dịch và tạo bản nháp.",
+        });
       } else {
         setStaffReplyVi("");
         setBanner({
           type: "ok",
-          text: `Đã dịch tiếng Việt → ${targetLang.toUpperCase()} (v${json.data.versionNumber} · SHA-256: ${String(json.data.contentSha256).slice(0, 12)}…). Hãy kiểm tra rồi bấm Duyệt & Gửi.`,
+          text: `Đã dịch Tiếng Việt → ${targetLang.toUpperCase()} (v${json.data.versionNumber}). Kiểm tra nhanh rồi bấm "Duyệt & Gửi ngay".`,
         });
         await loadThreadDetail(selectedThreadId);
       }
@@ -240,7 +404,10 @@ export function ConsultantInboxClient() {
         });
         const decJson = await decRes.json();
         if (!decRes.ok || !decJson.ok) {
-          setBanner({ type: "err", text: decJson?.error?.message || "Phê duyệt thất bại." });
+          setBanner({
+            type: "err",
+            text: decJson?.error?.message || "Phê duyệt thất bại.",
+          });
           return;
         }
         approvalStatus = "approved";
@@ -254,22 +421,31 @@ export function ConsultantInboxClient() {
         });
         const delJson = await delRes.json();
         if (!delRes.ok || !delJson.ok) {
-          setBanner({ type: "err", text: delJson?.error?.message || "Đã duyệt nhưng gửi tin thất bại." });
+          setBanner({
+            type: "err",
+            text: delJson?.error?.message || "Đã duyệt nhưng gửi tin thất bại.",
+          });
         } else {
           setBanner({
             type: "ok",
-            text: `Đã duyệt & gửi thành công qua kênh ${delJson.data.channelCode} (${delJson.data.deliveryStatus})!`,
+            text: `Đã gửi tin nhắn thành công qua kênh ${delJson.data.channelCode}!`,
           });
         }
       } else {
-        setBanner({ type: "ok", text: "Đã phê duyệt phiên bản nháp (SHA-256 khớp)." });
+        setBanner({
+          type: "ok",
+          text: "Đã phê duyệt phiên bản nháp (SHA-256 khớp).",
+        });
       }
 
       if (selectedThreadId) {
         await loadThreadDetail(selectedThreadId);
       }
     } catch {
-      setBanner({ type: "err", text: "Lỗi kết nối trong quá trình duyệt/gửi tin." });
+      setBanner({
+        type: "err",
+        text: "Lỗi kết nối trong quá trình duyệt/gửi tin.",
+      });
     } finally {
       setBusyAction(false);
     }
@@ -277,31 +453,76 @@ export function ConsultantInboxClient() {
 
   return (
     <div className="space-y-4">
-      {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
-        <div className="flex items-center gap-2 text-xs text-slate-600">
-          <Globe className="h-4 w-4 text-teal-600" />
-          <span>
-            Hộp thư tập trung 2 chiều: <strong>Ứng viên (ID / JA / EN)</strong> ⇄{" "}
-            <strong>Nhân sự (Tiếng Việt)</strong> · Bắt buộc duyệt trước khi gửi
-          </span>
+      {/* Ban CSKH AI Standby Status Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
+        <div className="flex items-center gap-3">
+          <div
+            className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+              aiStandbyMode
+                ? "bg-teal-600 text-white"
+                : "bg-slate-100 text-slate-500"
+            }`}
+          >
+            <Headphones className="h-4 w-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <p className="text-xs font-semibold text-slate-900">
+                Ban Chuyên Viên AI Tư Vấn &amp; CSKH trực thay khi bạn bận
+              </p>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  aiStandbyMode
+                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    aiStandbyMode ? "bg-emerald-500" : "bg-slate-400"
+                  }`}
+                />
+                {aiStandbyMode ? "Đang trực (Soạn sẵn chờ duyệt)" : "Tạm tắt"}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Khi ứng viên nhắn tin: tự dịch sang Tiếng Việt + soạn sẵn câu trả
+              lời theo Knowledge Base &amp; Đơn hàng (Approval-First: không tự
+              gửi khi chưa duyệt).
+            </p>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleAiStandby}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+              aiStandbyMode
+                ? "border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Bot className="h-3.5 w-3.5" />
+            {aiStandbyMode ? "Tắt chế độ AI trực thay" : "Bật AI trực thay"}
+          </button>
           <button
             type="button"
             onClick={() => setShowSimulator((v) => !v)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700"
           >
             <MessageSquarePlus className="h-3.5 w-3.5" />
-            Nhận tin Website Chat (Test 2 chiều)
+            Test tin nhắn đến
           </button>
           <button
             type="button"
             onClick={() => void loadThreads()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            title="Tải lại danh sách hội thoại"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingThreads ? "animate-spin" : ""}`} />
-            Tải lại
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loadingThreads ? "animate-spin" : ""}`}
+            />
           </button>
         </div>
       </div>
@@ -322,15 +543,18 @@ export function ConsultantInboxClient() {
       {showSimulator && (
         <form
           onSubmit={handleSimulateInbound}
-          className="rounded-xl border border-teal-200 bg-teal-50/40 p-4 shadow-2xs"
+          className="rounded-2xl border border-teal-200 bg-teal-50/40 p-4 shadow-2xs"
         >
           <div className="flex items-center gap-2 text-xs font-semibold text-teal-900">
             <Sparkles className="h-4 w-4 text-teal-600" />
-            Mô phỏng ứng viên nhắn từ Website Chat (tự động nhận diện ngôn ngữ + dịch Tiếng Việt + tạo bản nháp AI)
+            Mô phỏng ứng viên nhắn tin (tự động nhận diện ngôn ngữ + dịch Tiếng
+            Việt + Ban CSKH AI soạn nháp)
           </div>
           <div className="mt-3 grid gap-3 md:grid-cols-3">
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600">Chọn ứng viên</label>
+              <label className="block text-[11px] font-semibold text-slate-600">
+                Chọn ứng viên
+              </label>
               <select
                 value={simCandidateId}
                 onChange={(e) => setSimCandidateId(e.target.value)}
@@ -349,7 +573,7 @@ export function ConsultantInboxClient() {
             </div>
             <div className="md:col-span-2">
               <label className="block text-[11px] font-semibold text-slate-600">
-                Tin nhắn ứng viên (tiếng Indonesia / Nhật / Anh / Việt)
+                Tin nhắn ứng viên (Bahasa Indonesia / 日本語 / English / Việt)
               </label>
               <div className="mt-1 flex gap-2">
                 <input
@@ -363,7 +587,7 @@ export function ConsultantInboxClient() {
                   disabled={busyAction || !simCandidateId}
                   className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
                 >
-                  {busyAction ? "Đang xử lý…" : "Gửi vào Inbox"}
+                  {busyAction ? "Đang xử lý…" : "Gửi vào hộp thư"}
                 </button>
               </div>
             </div>
@@ -371,247 +595,345 @@ export function ConsultantInboxClient() {
         </form>
       )}
 
-      {/* Main Split Inbox */}
-      <div className="grid gap-4 lg:grid-cols-12">
-        {/* Left: Threads List */}
-        <div className="rounded-xl border border-slate-200 bg-white lg:col-span-4">
-          <div className="border-b border-slate-100 px-4 py-3 text-xs font-semibold text-slate-700">
-            Hội thoại đang mở ({threads.length})
+      {/* Messenger-Style Unified Container */}
+      <div className="grid overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs lg:grid-cols-12">
+        {/* Left Sidebar: Messenger Conversation List */}
+        <aside className="flex flex-col border-b border-slate-200 lg:col-span-4 lg:border-r lg:border-b-0">
+          <div className="border-b border-slate-100 p-3.5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900">
+                Đoạn chat ({filteredThreads.length})
+              </h2>
+              <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-700">
+                Dịch 2 chiều
+              </span>
+            </div>
+            <div className="relative mt-2.5">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Tìm tên người gửi, kênh, ngôn ngữ..."
+                className="w-full rounded-full border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-500 focus:bg-white focus:outline-none"
+              />
+            </div>
           </div>
-          <div className="max-h-[600px] divide-y divide-slate-100 overflow-y-auto">
-            {threads.length === 0 ? (
+
+          <div className="max-h-[640px] flex-1 divide-y divide-slate-100 overflow-y-auto">
+            {filteredThreads.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
-                Chưa có hội thoại đa kênh nào. Bấm <strong>Nhận tin Website Chat</strong> ở trên để thử luồng dịch 2 chiều Indonesia ⇄ Việt!
+                Chưa có cuộc trò chuyện nào. Bấm{" "}
+                <strong>Test tin nhắn đến</strong> ở trên hoặc kết nối
+                Messenger / WhatsApp / Zalo OA trong mục Settings.
               </div>
             ) : (
-              threads.map((t) => {
+              filteredThreads.map((t) => {
                 const active = t.id === selectedThreadId;
+                const displayName = t.candidate?.full_name ?? "Ứng viên mới";
+                const channelLabel =
+                  CHANNEL_BADGE_MAP[t.channel_code] ?? t.channel_code;
                 return (
                   <button
                     key={t.id}
                     type="button"
                     onClick={() => setSelectedThreadId(t.id)}
-                    className={`w-full px-4 py-3 text-left transition ${
-                      active ? "bg-teal-50/70" : "hover:bg-slate-50"
+                    className={`flex w-full items-center gap-3 px-3.5 py-3 text-left transition ${
+                      active ? "bg-teal-50/80" : "hover:bg-slate-50"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-xs font-semibold text-slate-900">
-                        {t.candidate?.full_name ?? "Ứng viên"}
-                      </span>
-                      <span className="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-700 uppercase">
-                        {t.primary_language}
-                      </span>
+                    <div className="relative shrink-0">
+                      <div
+                        className={`flex h-10 w-10 items-center justify-center rounded-full text-xs font-bold ${
+                          active
+                            ? "bg-teal-600 text-white"
+                            : "bg-slate-200 text-slate-700"
+                        }`}
+                      >
+                        {getInitials(displayName)}
+                      </div>
+                      <span className="absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
                     </div>
-                    <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
-                      <span>{t.channel_code}</span>
-                      <span>
-                        {t.last_message_at
-                          ? new Date(t.last_message_at).toLocaleString("vi-VN")
-                          : "Mới tạo"}
-                      </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-xs font-semibold text-slate-900">
+                          {displayName}
+                        </p>
+                        <span className="shrink-0 text-[10px] text-slate-400">
+                          {formatShortTime(t.last_message_at)}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                          {channelLabel}
+                        </span>
+                        <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-700 uppercase">
+                          {t.primary_language}
+                        </span>
+                        {t.candidate?.nationality && (
+                          <span className="truncate text-[10px] text-slate-400">
+                            · {t.candidate.nationality}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </button>
                 );
               })
             )}
           </div>
-        </div>
+        </aside>
 
-        {/* Right: Active Conversation + 2-Way Composer + Inline Approval */}
-        <div className="space-y-4 lg:col-span-8">
+        {/* Right Main Pane: Messenger Chat Window */}
+        <div className="flex min-h-[620px] flex-col lg:col-span-8">
           {!selectedThreadId ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
-              Chọn một hội thoại bên trái để xem tin nhắn song ngữ và soạn phản hồi.
+            <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-teal-600">
+                <Languages className="h-6 w-6" />
+              </div>
+              <p className="mt-3 text-sm font-semibold text-slate-800">
+                Chọn một người gửi bên trái để bắt đầu trò chuyện
+              </p>
+              <p className="mt-1 max-w-md text-xs text-slate-500">
+                Tin nhắn tiếng Indonesia / Nhật từ ứng viên sẽ tự động dịch sang
+                Tiếng Việt. Khi bạn gõ Tiếng Việt, AI sẽ tự động chuyển sang
+                ngôn ngữ ứng viên hiểu được.
+              </p>
             </div>
           ) : (
             <>
-              {/* Messages Stream */}
-              <div className="rounded-xl border border-slate-200 bg-white">
-                <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+              {/* Messenger Chat Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-teal-600 text-xs font-bold text-white">
+                    {getInitials(
+                      activeThread?.candidate?.full_name ?? "Ứng viên"
+                    )}
+                  </div>
                   <div>
-                    <p className="text-sm font-semibold text-slate-900">
-                      {activeThread?.candidate?.full_name ?? "Hội thoại ứng viên"}
+                    <p className="text-sm font-bold text-slate-900">
+                      {activeThread?.candidate?.full_name ?? "Ứng viên"}
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      Kênh: {activeThread?.channel_display_name} · Ngôn ngữ ứng viên:{" "}
-                      <strong className="uppercase">{activeThread?.primary_language}</strong>
+                      {activeThread?.channel_display_name ??
+                        activeThread?.channel_code}{" "}
+                      · Ngôn ngữ ứng viên:{" "}
+                      <strong className="uppercase text-teal-700">
+                        {activeThread?.primary_language}
+                      </strong>
+                      {activeThread?.candidate?.tokutei_sector
+                        ? ` · ${activeThread.candidate.tokutei_sector}`
+                        : ""}
                     </p>
                   </div>
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={aiDrafting || busyAction}
+                    onClick={() => void handleAiSuggestReply()}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 ring-1 ring-teal-200 transition hover:bg-teal-100 disabled:opacity-50"
+                  >
+                    {aiDrafting ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        AI đang soạn...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-3.5 w-3.5" />
+                        AI CSKH gợi ý trả lời
+                      </>
+                    )}
+                  </button>
+                  <span className="hidden items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-semibold text-emerald-700 sm:inline-flex">
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    Approval-First ON
+                    Duyệt trước khi gửi
                   </span>
                 </div>
-
-                <div className="max-h-[340px] space-y-3 overflow-y-auto p-4">
-                  {loadingDetail ? (
-                    <p className="text-center text-xs text-slate-400">Đang tải tin nhắn…</p>
-                  ) : messages.length === 0 ? (
-                    <p className="text-center text-xs text-slate-400">Chưa có tin nhắn nào.</p>
-                  ) : (
-                    messages.map((m) => {
-                      const isInbound = m.direction === "inbound";
-                      return (
-                        <div
-                          key={m.id}
-                          className={`flex flex-col ${isInbound ? "items-start" : "items-end"}`}
-                        >
-                          <div
-                            className={`max-w-[85%] rounded-xl border px-3.5 py-2.5 text-xs ${
-                              isInbound
-                                ? "border-slate-200 bg-slate-50 text-slate-800"
-                                : "border-teal-200 bg-teal-600 text-white"
-                            }`}
-                          >
-                            <div className="mb-1 flex items-center gap-2 text-[10px] opacity-75">
-                              <span className="font-semibold">
-                                {m.sender_name ?? (isInbound ? "Ứng viên" : "Nhân sự")}
-                              </span>
-                              <span className="uppercase">[{m.original_language}]</span>
-                              <span>· {m.delivery_status}</span>
-                            </div>
-                            <p className="whitespace-pre-wrap leading-relaxed">{m.original_content}</p>
-
-                            {isInbound && m.translation && (
-                              <div className="mt-2 rounded-lg border border-teal-200/80 bg-white px-2.5 py-1.5 text-[11px] text-teal-900">
-                                <span className="font-semibold text-teal-700">
-                                  Dịch Tiếng Việt:
-                                </span>{" "}
-                                {m.translation.translated_content}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-
-                {/* Staff 2-Way Composer: Type Vietnamese -> Translate to Candidate Language */}
-                <form
-                  onSubmit={handleComposeDraft}
-                  className="border-t border-slate-100 bg-slate-50/70 p-4"
-                >
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                      <Languages className="h-3.5 w-3.5 text-teal-600" />
-                      Soạn bằng Tiếng Việt (AI tự dịch sang ngôn ngữ ứng viên)
-                    </label>
-                    <select
-                      value={targetLang}
-                      onChange={(e) => setTargetLang(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700"
-                    >
-                      {TARGET_LANGUAGES.map((l) => (
-                        <option key={l.code} value={l.code}>
-                          Dịch sang: {l.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="flex gap-2">
-                    <textarea
-                      rows={2}
-                      value={staffReplyVi}
-                      onChange={(e) => setStaffReplyVi(e.target.value)}
-                      placeholder="Nhập câu trả lời bằng Tiếng Việt (ví dụ: Chào bạn, bạn đã có chứng chỉ kỹ năng Kaigo chưa? Mình sẽ hướng dẫn bạn chuẩn bị hồ sơ)…"
-                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busyAction || !staffReplyVi.trim()}
-                      className="self-end rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
-                    >
-                      {busyAction ? "Đang dịch…" : "Dịch & Tạo nháp"}
-                    </button>
-                  </div>
-                </form>
               </div>
 
-              {/* Active Drafts & Inline Approve/Deliver Panel */}
-              <div className="rounded-xl border border-slate-200 bg-white p-4">
-                <h3 className="text-xs font-semibold text-slate-800 uppercase">
-                  Bản nháp chờ duyệt & gửi ({drafts.length})
-                </h3>
-                {drafts.length === 0 ? (
-                  <p className="mt-2 text-xs text-slate-500">
-                    Chưa có bản nháp nào cho hội thoại này.
+              {/* Chat Bubbles Stream */}
+              <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/50 p-4">
+                {loadingDetail ? (
+                  <p className="py-10 text-center text-xs text-slate-400">
+                    Đang tải đoạn chat…
+                  </p>
+                ) : messages.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-slate-400">
+                    Chưa có tin nhắn nào trong đoạn chat này.
                   </p>
                 ) : (
-                  <div className="mt-3 space-y-3">
-                    {drafts.slice(0, 3).map((d) => (
+                  messages.map((m) => {
+                    const isInbound = m.direction === "inbound";
+                    const senderLabel =
+                      m.sender_name ?? (isInbound ? "Ứng viên" : "Bạn (CSKH)");
+                    return (
+                      <div
+                        key={m.id}
+                        className={`flex flex-col ${
+                          isInbound ? "items-start" : "items-end"
+                        }`}
+                      >
+                        <span className="mb-1 px-1 text-[10px] font-medium text-slate-400">
+                          {senderLabel} · {formatShortTime(m.created_at)}
+                        </span>
+                        <div
+                          className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-xs shadow-2xs ${
+                            isInbound
+                              ? "rounded-tl-sm border border-slate-200 bg-white text-slate-800"
+                              : "rounded-tr-sm bg-teal-600 text-white"
+                          }`}
+                        >
+                          {isInbound && m.translation ? (
+                            <>
+                              <div className="mb-1 inline-flex items-center gap-1 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700">
+                                <Languages className="h-3 w-3" />
+                                Bản dịch Tiếng Việt
+                              </div>
+                              <p className="whitespace-pre-wrap text-[13px] leading-relaxed font-medium text-slate-900">
+                                {m.translation.translated_content}
+                              </p>
+                              <div className="mt-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-500">
+                                <span className="font-semibold uppercase">
+                                  Gốc [{m.original_language}]:
+                                </span>{" "}
+                                {m.original_content}
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <p className="whitespace-pre-wrap text-[13px] leading-relaxed">
+                                {m.original_content}
+                              </p>
+                              <div
+                                className={`mt-1 text-right text-[10px] ${
+                                  isInbound ? "text-slate-400" : "text-teal-100"
+                                }`}
+                              >
+                                [{m.original_language.toUpperCase()}] ·{" "}
+                                {m.delivery_status}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Pending AI / Translated Drafts ready for 1-click Approve & Send */}
+              {activePendingDrafts.length > 0 && (
+                <div className="border-t border-amber-200 bg-amber-50/60 px-4 py-3">
+                  <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-amber-900">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Bot className="h-3.5 w-3.5 text-amber-700" />
+                      Bản dịch / Gợi ý CSKH chờ bạn duyệt gửi (
+                      {activePendingDrafts.length})
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {activePendingDrafts.slice(0, 2).map((d) => (
                       <div
                         key={d.id}
-                        className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5"
+                        className="rounded-xl border border-amber-200 bg-white p-3 text-xs shadow-2xs"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <span className="rounded-full bg-teal-50 px-2 py-0.5 font-semibold text-teal-700">
-                              v{d.version_number} · {d.target_language.toUpperCase()}
-                            </span>
-                            <span className="rounded-full bg-slate-200 px-2 py-0.5 font-semibold text-slate-700">
-                              Risk: {d.risk_level}
-                            </span>
-                            {d.approval && (
-                              <span className="rounded-full bg-amber-50 px-2 py-0.5 font-semibold text-amber-700">
-                                Approval: {d.approval.status}
-                              </span>
-                            )}
-                          </div>
-                          <span className="font-mono text-[10px] text-slate-500">
-                            SHA-256: {d.content_sha256.slice(0, 14)}…
+                          <span className="font-semibold text-slate-800">
+                            Gửi bằng{" "}
+                            <span className="uppercase text-teal-700">
+                              {d.target_language}
+                            </span>{" "}
+                            (v{d.version_number})
                           </span>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() =>
+                              void handleApproveAndOptionallyDeliver(d, true)
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-full bg-teal-600 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-teal-700 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Duyệt &amp; Gửi ngay
+                          </button>
                         </div>
-
-                        <div className="mt-2.5 grid gap-3 md:grid-cols-2">
-                          <div className="rounded-md border border-slate-200 bg-white p-2.5 text-xs text-slate-800">
-                            <p className="mb-1 text-[10px] font-semibold text-slate-500 uppercase">
-                              Bản gửi ứng viên ({d.target_language.toUpperCase()})
-                            </p>
-                            <p className="whitespace-pre-wrap">{d.draft_content}</p>
-                          </div>
-                          <div className="rounded-md border border-teal-100 bg-teal-50/40 p-2.5 text-xs text-slate-800">
-                            <p className="mb-1 text-[10px] font-semibold text-teal-700 uppercase">
-                              Bản đối chiếu Tiếng Việt
-                            </p>
-                            <p className="whitespace-pre-wrap">{d.staff_translation_vi}</p>
-                          </div>
-                        </div>
-
-                        {d.approval &&
-                          (d.approval.status === "pending" || d.approval.status === "approved") &&
-                          d.risk_level !== "blocked" && (
-                            <div className="mt-3 flex flex-wrap justify-end gap-2">
-                              {d.approval.status === "pending" && (
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => void handleApproveAndOptionallyDeliver(d, false)}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-100 disabled:opacity-50"
-                                >
-                                  <CheckCircle2 className="h-3.5 w-3.5" />
-                                  Chỉ duyệt
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => void handleApproveAndOptionallyDeliver(d, true)}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                              >
-                                <Send className="h-3.5 w-3.5" />
-                                {d.approval.status === "pending"
-                                  ? "Duyệt & Gửi ngay"
-                                  : "Gửi tin đã duyệt"}
-                              </button>
-                            </div>
-                          )}
+                        <p className="mt-1.5 whitespace-pre-wrap rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-900">
+                          {d.draft_content}
+                        </p>
+                        {d.staff_translation_vi && (
+                          <p className="mt-1.5 text-[11px] text-slate-500">
+                            <strong className="text-slate-700">
+                              Nghĩa Tiếng Việt:
+                            </strong>{" "}
+                            {d.staff_translation_vi}
+                          </p>
+                        )}
                       </div>
                     ))}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
+
+              {/* Messenger-Style Bottom Composer: Type Vietnamese -> Auto Translate to Candidate Language */}
+              <form
+                onSubmit={handleComposeDraft}
+                className="border-t border-slate-200 bg-white p-3.5"
+              >
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                    <Languages className="h-3.5 w-3.5 text-teal-600" />
+                    Gõ Tiếng Việt → tự chuyển sang ngôn ngữ ứng viên
+                  </span>
+                  <select
+                    value={targetLang}
+                    onChange={(e) => setTargetLang(e.target.value)}
+                    aria-label="Chọn ngôn ngữ ứng viên"
+                    className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-semibold text-slate-700 focus:border-teal-500 focus:outline-none"
+                  >
+                    {TARGET_LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        Dịch sang: {l.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-end gap-2">
+                  <textarea
+                    rows={2}
+                    value={staffReplyVi}
+                    onChange={(e) => setStaffReplyVi(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        if (staffReplyVi.trim() && !busyAction) {
+                          void handleComposeDraft(e);
+                        }
+                      }
+                    }}
+                    placeholder="Nhập tin nhắn bằng Tiếng Việt... (Nhấn Enter để AI dịch sang ngôn ngữ ứng viên)"
+                    className="flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:bg-white focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busyAction || !staffReplyVi.trim()}
+                    className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-teal-600 px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-teal-700 disabled:opacity-40"
+                  >
+                    {busyAction ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <>
+                        <Send className="h-3.5 w-3.5" />
+                        Dịch &amp; Soạn
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
             </>
           )}
         </div>

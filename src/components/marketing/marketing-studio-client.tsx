@@ -9,6 +9,8 @@ import {
   Copy,
   Check,
   Download,
+  Upload,
+  ExternalLink,
   Loader2,
   ShieldCheck,
   FileText,
@@ -115,6 +117,7 @@ export function MarketingStudioClient({
   const [imageError, setImageError] = useState<string | null>(null);
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [imageModelUsed, setImageModelUsed] = useState<string | null>(null);
+  const [copiedPromptType, setCopiedPromptType] = useState<"image" | "video" | null>(null);
 
   // Video state
   const [videoPrompt, setVideoPrompt] = useState("");
@@ -380,6 +383,45 @@ export function MarketingStudioClient({
     await navigator.clipboard.writeText(full);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  }
+
+  async function handleCopyPrompt(type: "image" | "video") {
+    const text = type === "image" ? imagePrompt.trim() : videoPrompt.trim();
+    if (!text) return;
+    await navigator.clipboard.writeText(text);
+    setCopiedPromptType(type);
+    setTimeout(() => setCopiedPromptType(null), 2000);
+  }
+
+  function handleLocalImageUpload(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (file.size > 6 * 1024 * 1024) {
+      setImageError("File ảnh quá lớn (tối đa 6MB).");
+      return;
+    }
+    setImageError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setImageDataUrl(reader.result);
+        setImageModelUsed(`Tải lên từ máy (${file.name})`);
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function handleLocalVideoUpload(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (file.size > 50 * 1024 * 1024) {
+      setVideoError("File video quá lớn để xem trước (tối đa 50MB).");
+      return;
+    }
+    setVideoError(null);
+    const url = URL.createObjectURL(file);
+    setVideoDataUrl(url);
+    setVideoStatus("completed");
   }
 
   async function handlePublish() {
@@ -864,6 +906,52 @@ export function MarketingStudioClient({
                     </div>
                   </div>
 
+                  {/* Quick Google AI Subscription Helper Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px] text-slate-600">
+                    <span>
+                      Dùng gói <strong>Google AI cá nhân</strong> (không tốn phí API):
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!imagePrompt.trim()}
+                        onClick={() => void handleCopyPrompt("image")}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                      >
+                        {copiedPromptType === "image" ? (
+                          <>
+                            <Check className="h-3 w-3 text-teal-600" />
+                            Đã copy Prompt
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            Copy Prompt
+                          </>
+                        )}
+                      </button>
+                      <a
+                        href="https://gemini.google.com"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-teal-700 hover:bg-teal-50"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Mở Gemini Web
+                      </a>
+                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-800">
+                        <Upload className="h-3 w-3" />
+                        Tải ảnh từ máy
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleLocalImageUpload}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
                   {imageError && (
                     <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
                       {imageError}
@@ -981,6 +1069,52 @@ export function MarketingStudioClient({
                           </>
                         )}
                       </button>
+                    </div>
+                  </div>
+
+                  {/* Quick Google Flow / Veo Helper Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px] text-slate-600">
+                    <span>
+                      Dùng gói <strong>Google AI / Flow (Veo)</strong> cá nhân:
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!videoPrompt.trim()}
+                        onClick={() => void handleCopyPrompt("video")}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                      >
+                        {copiedPromptType === "video" ? (
+                          <>
+                            <Check className="h-3 w-3 text-teal-600" />
+                            Đã copy Prompt
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            Copy Prompt
+                          </>
+                        )}
+                      </button>
+                      <a
+                        href="https://labs.google/fx/tools/flow"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-teal-700 hover:bg-teal-50"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Mở Google Flow
+                      </a>
+                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-800">
+                        <Upload className="h-3 w-3" />
+                        Tải video từ máy
+                        <input
+                          type="file"
+                          accept="video/*"
+                          onChange={handleLocalVideoUpload}
+                          className="hidden"
+                        />
+                      </label>
                     </div>
                   </div>
 

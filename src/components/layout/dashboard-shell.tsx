@@ -28,7 +28,7 @@ export const NAV_ITEMS = [
   { href: "/job-orders", label: "Job Orders", badge: "Đơn tuyển", icon: Briefcase },
   { href: "/marketing", label: "Marketing", badge: "Content & MXH", icon: Megaphone },
   { href: "/applications", label: "Applications", badge: "Hồ sơ", icon: FileCheck2 },
-  { href: "/inbox", label: "Consultant Inbox", badge: "Đa ngôn ngữ", icon: MessageSquare },
+  { href: "/inbox", label: "Tư vấn & CSKH", badge: "Messenger AI", icon: MessageSquare },
   { href: "/ai-agents", label: "AI Agents", badge: "Gemini AI", icon: Bot },
   { href: "/approvals", label: "Approval Center", badge: "Phê duyệt", icon: ShieldCheck },
   { href: "/analytics", label: "Analytics", badge: "Phân tích", icon: BarChart3 },

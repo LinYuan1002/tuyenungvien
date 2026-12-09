@@ -5,10 +5,10 @@ export const dynamic = "force-dynamic";
 
 export default function ConsultantInboxPage() {
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Consultant Inbox"
-        description="Hộp thư tư vấn đa ngôn ngữ 2 chiều (Indonesia / Nhật / Việt / Anh) — đọc tiếng Việt, soạn tiếng Việt, AI tự dịch và duyệt gửi an toàn."
+        title="Ban Chuyên Viên Tư Vấn & CSKH"
+        description="Hộp thư kiểu Messenger đa ngôn ngữ 2 chiều (Indonesia / Nhật / Việt / Anh): đọc bản dịch Tiếng Việt tức thì, gõ Tiếng Việt tự chuyển sang ngôn ngữ ứng viên, và bật chế độ AI trực thay khi bạn bận."
       />
       <ConsultantInboxClient />
     </div>
