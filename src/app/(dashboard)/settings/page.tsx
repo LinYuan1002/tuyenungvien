@@ -3,6 +3,7 @@ import { PageHeader, StatusBadge } from "@/components/shared/data-states";
 import { ConnectionTester } from "@/components/dashboard/connection-tester";
 import { ChannelConnectionsPanel } from "@/components/settings/channel-connections-panel";
 import { UserAiKeysPanel } from "@/components/settings/user-ai-keys-panel";
+import { UserAiProfilePanel } from "@/components/settings/user-ai-profile-panel";
 
 const RBAC_MATRIX = [
   { role: "SUPER_ADMIN", scope: "Toàn quyền hệ thống, gán/thu hồi vai trò profiles.role, cấu hình kênh, duyệt mọi approval" },
@@ -74,6 +75,8 @@ export default function SettingsPage() {
       </section>
 
       <UserAiKeysPanel />
+
+      <UserAiProfilePanel />
 
       <ChannelConnectionsPanel appUrl={env.NEXT_PUBLIC_APP_URL} />
 

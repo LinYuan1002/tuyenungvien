@@ -10,6 +10,10 @@ import {
   runCustomProviderText,
 } from "@/modules/ai-providers/client";
 import {
+  buildPersonalizationPromptBlock,
+  resolveUserAiProfile,
+} from "@/modules/ai-providers/profile";
+import {
   buildMarketingContentSystemPrompt,
   buildMarketingContentUserPrompt,
   type MarketingContentRequest,
@@ -68,7 +72,11 @@ export async function generateMarketingContent(
   req: MarketingContentRequest,
   userContext?: { supabase: SupabaseClient; userId: string }
 ): Promise<GeneratedMarketingContent> {
-  const systemInstruction = buildMarketingContentSystemPrompt();
+  const userProfile = userContext
+    ? await resolveUserAiProfile(userContext.supabase, userContext.userId)
+    : null;
+  const personalizationBlock = buildPersonalizationPromptBlock(userProfile);
+  const systemInstruction = `${buildMarketingContentSystemPrompt()}${personalizationBlock}`;
   const userPrompt = buildMarketingContentUserPrompt(req);
 
   // If the logged-in user configured a custom default AI provider (Gemini or OpenRouter), honor it first!

@@ -17,6 +17,14 @@ import {
   STAFF_REVIEW_LANGUAGE,
 } from "@/modules/multilingual/config";
 import { translateMessage } from "@/modules/multilingual/translation-engine";
+import {
+  resolveUserAiProvider,
+  runCustomProviderText,
+} from "@/modules/ai-providers/client";
+import {
+  buildPersonalizationPromptBlock,
+  resolveUserAiProfile,
+} from "@/modules/ai-providers/profile";
 
 export interface ConsultationInput {
   candidateMessage: string;
@@ -32,6 +40,7 @@ export interface ConsultationInput {
   };
   recentHistory?: Array<{ role: "candidate" | "staff"; content: string }>;
   draftKind?: DraftKind;
+  staffUserId?: string;
 }
 
 export interface ConsultationResult {
@@ -62,6 +71,7 @@ function buildConsultantPrompt(params: {
   kbChunks: RetrievedKnowledgeChunk[];
   candidateContext?: ConsultationInput["candidateContext"];
   recentHistory?: ConsultationInput["recentHistory"];
+  personalizationBlock?: string;
 }): string {
   const targetCfg = getLanguageConfig(params.targetLanguage);
   const kbBlock =
@@ -119,7 +129,10 @@ function buildConsultantPrompt(params: {
     "",
     `Candidate Message (Original): ${params.originalMessage}`,
     `Candidate Message (Vietnamese Translation): ${params.candidateMessageVi}`,
-  ].join("\n");
+    params.personalizationBlock || "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function stripVietnameseParentheticals(text: string, targetLanguage: string): string {
@@ -247,12 +260,13 @@ export async function runRecruitmentConsultant(
     limit: 5,
   });
 
-  // 3. Call Gemini Consultant (@google/genai) with automatic fast-model fallback
-  const client = getGeminiClient();
-  const primaryModel = getGeminiModel();
-  const modelCandidates = Array.from(
-    new Set([primaryModel, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
-  );
+  // 2b. Resolve per-account AI personalization & custom provider (if configured)
+  const [userAiProfile, customProvider] = input.staffUserId
+    ? await Promise.all([
+        resolveUserAiProfile(supabase, input.staffUserId),
+        resolveUserAiProvider(supabase, input.staffUserId),
+      ])
+    : [null, null];
 
   const prompt = buildConsultantPrompt({
     originalMessage,
@@ -261,44 +275,63 @@ export async function runRecruitmentConsultant(
     kbChunks: kbResult.chunks,
     candidateContext: input.candidateContext,
     recentHistory: input.recentHistory,
+    personalizationBlock: buildPersonalizationPromptBlock(userAiProfile),
   });
 
+  // 3. Call User's Custom Provider (OpenRouter / personal Gemini) or System Gemini fallback
+  const primaryModel = getGeminiModel();
   let usedModel = primaryModel;
   let lastError: unknown = null;
   let rawOutput = "";
 
-  try {
-    for (const candidateModel of modelCandidates) {
-      usedModel = candidateModel;
-      try {
-        const interaction = await client.interactions.create({
-          model: candidateModel,
-          input: prompt,
-          store: false,
-        });
-        rawOutput = (interaction.output_text ?? "").trim();
-        break;
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message.toLowerCase() : "";
-        const retryable =
-          msg.includes("429") ||
-          msg.includes("503") ||
-          msg.includes("quota") ||
-          msg.includes("high demand") ||
-          msg.includes("service_unavailable") ||
-          msg.includes("unusable");
-        if (!retryable) {
-          throw err;
+  if (customProvider && customProvider.source === "user_custom") {
+    usedModel = `${customProvider.provider}:${customProvider.modelName}`;
+    const customRes = await runCustomProviderText({
+      provider: customProvider.provider,
+      apiKey: customProvider.apiKey,
+      modelName: customProvider.modelName,
+      input: prompt,
+    });
+    rawOutput = customRes.text;
+  } else {
+    const client = getGeminiClient();
+    const modelCandidates = Array.from(
+      new Set([primaryModel, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+    );
+
+    try {
+      for (const candidateModel of modelCandidates) {
+        usedModel = candidateModel;
+        try {
+          const interaction = await client.interactions.create({
+            model: candidateModel,
+            input: prompt,
+            store: false,
+          });
+          rawOutput = (interaction.output_text ?? "").trim();
+          break;
+        } catch (err) {
+          lastError = err;
+          const msg = err instanceof Error ? err.message.toLowerCase() : "";
+          const retryable =
+            msg.includes("429") ||
+            msg.includes("503") ||
+            msg.includes("quota") ||
+            msg.includes("high demand") ||
+            msg.includes("service_unavailable") ||
+            msg.includes("unusable");
+          if (!retryable) {
+            throw err;
+          }
         }
       }
-    }
 
-    if (!rawOutput && lastError) {
-      throw lastError;
+      if (!rawOutput && lastError) {
+        throw lastError;
+      }
+    } catch (error) {
+      throw classifyGeminiError(error, usedModel);
     }
-  } catch (error) {
-    throw classifyGeminiError(error, usedModel);
   }
 
   const parsed = parseConsultantJson(rawOutput, targetLanguage);

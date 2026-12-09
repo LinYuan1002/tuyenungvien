@@ -81,6 +81,7 @@ export async function POST(request: NextRequest) {
       candidateContext: input.candidateContext,
       recentHistory: input.recentHistory,
       draftKind: input.draftKind,
+      staffUserId: ctx.user.id,
     });
 
     const persisted =
