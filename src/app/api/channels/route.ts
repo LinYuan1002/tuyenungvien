@@ -25,15 +25,34 @@ export async function GET() {
 
     const { data: dbChannels } = await ctx.supabase
       .from("communication_channels")
-      .select("code, display_name, is_enabled, official_api_only")
+      .select("id, code, display_name, is_enabled, official_api_only")
       .order("code", { ascending: true });
+
+    const { data: activeAccounts } = await ctx.supabase
+      .from("channel_accounts")
+      .select("channel_id, status")
+      .eq("status", "active");
+
+    const activeAccountCountByChannelId = new Map<string, number>();
+    for (const acc of activeAccounts ?? []) {
+      const cid = acc.channel_id as string;
+      activeAccountCountByChannelId.set(
+        cid,
+        (activeAccountCountByChannelId.get(cid) ?? 0) + 1
+      );
+    }
 
     const dbMap = new Map((dbChannels ?? []).map((c) => [c.code as string, c]));
 
     const channels = adapters.map((adapter) => {
       const dbRow = dbMap.get(adapter.code);
+      const activeDbAccounts = dbRow?.id
+        ? (activeAccountCountByChannelId.get(dbRow.id as string) ?? 0)
+        : 0;
       return {
         ...adapter,
+        isConfigured: adapter.isConfigured || activeDbAccounts > 0,
+        activeDbAccounts,
         isEnabledInDb: Boolean(dbRow?.is_enabled),
         webhookPath: webhookPathForChannel(adapter.code),
       };

@@ -10,12 +10,12 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function MarketingPage() {
-  const [jobsResult, authCtx] = await Promise.all([
+  const [jobsResult, authCtx, integrations] = await Promise.all([
     fetchJobOrders(),
     requireAuth().catch(() => null),
+    getMarketingIntegrationFlags(),
   ]);
 
-  const integrations = getMarketingIntegrationFlags();
   const role = authCtx?.role ?? "VIEWER";
   const canGenerate = [
     "SUPER_ADMIN",

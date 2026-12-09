@@ -13,6 +13,7 @@ import {
   buildPersonalizationPromptBlock,
   resolveUserAiProfile,
 } from "@/modules/ai-providers/profile";
+import { resolveSocialCredentials } from "@/modules/omnichannel/channel-credentials";
 import {
   buildMarketingContentSystemPrompt,
   buildMarketingContentUserPrompt,
@@ -426,21 +427,20 @@ export interface SocialPublishChannelResult {
   message: string;
 }
 
-export function getMarketingIntegrationFlags() {
+export async function getMarketingIntegrationFlags() {
+  const [fbCreds, igCreds] = await Promise.all([
+    resolveSocialCredentials("messenger"),
+    resolveSocialCredentials("instagram"),
+  ]);
+
   return {
     gemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
     n8n: Boolean(
       process.env.N8N_WEBHOOK_BASE_URL?.trim() &&
         process.env.N8N_WEBHOOK_SECRET?.trim()
     ),
-    facebook: Boolean(
-      process.env.META_PAGE_ID?.trim() &&
-        process.env.META_PAGE_ACCESS_TOKEN?.trim()
-    ),
-    instagram: Boolean(
-      process.env.META_INSTAGRAM_ACCOUNT_ID?.trim() &&
-        process.env.META_PAGE_ACCESS_TOKEN?.trim()
-    ),
+    facebook: Boolean(fbCreds),
+    instagram: Boolean(igCreds),
   };
 }
 
@@ -539,15 +539,16 @@ export async function dispatchMarketingPublish(input: {
     }
 
     if (channel === "facebook") {
-      const pageId = process.env.META_PAGE_ID?.trim();
-      const pageToken = process.env.META_PAGE_ACCESS_TOKEN?.trim();
+      const fbCreds = await resolveSocialCredentials("messenger");
+      const pageId = fbCreds?.externalAccountId;
+      const pageToken = fbCreds?.accessToken;
       if (!pageId || !pageToken) {
         results.push({
           channel: "facebook",
           ok: false,
           status: "not_configured",
           message:
-            "Chưa cấu hình META_PAGE_ID và META_PAGE_ACCESS_TOKEN trên Vercel. Bạn có thể đăng qua n8n hoặc thêm token Meta Page.",
+            "Chưa kết nối Facebook Page. Hãy vào mục Settings → Kết nối Mạng xã hội để thêm Page ID & Access Token.",
         });
         continue;
       }
@@ -613,15 +614,16 @@ export async function dispatchMarketingPublish(input: {
     }
 
     if (channel === "instagram") {
-      const igAccountId = process.env.META_INSTAGRAM_ACCOUNT_ID?.trim();
-      const pageToken = process.env.META_PAGE_ACCESS_TOKEN?.trim();
+      const igCreds = await resolveSocialCredentials("instagram");
+      const igAccountId = igCreds?.externalAccountId;
+      const pageToken = igCreds?.accessToken;
       if (!igAccountId || !pageToken) {
         results.push({
           channel: "instagram",
           ok: false,
           status: "not_configured",
           message:
-            "Chưa cấu hình META_INSTAGRAM_ACCOUNT_ID và META_PAGE_ACCESS_TOKEN trên Vercel.",
+            "Chưa kết nối Instagram Business. Hãy vào mục Settings → Kết nối Mạng xã hội để thêm IG Account ID & Access Token.",
         });
         continue;
       }
