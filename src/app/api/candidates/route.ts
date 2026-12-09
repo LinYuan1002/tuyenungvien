@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveServerSupabase } from "@/lib/supabase/resolve-client";
+import { requirePermission } from "@/lib/auth/session";
 import {
   createCandidateSchema,
   listCandidatesQuerySchema,
@@ -32,7 +32,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const { supabase } = await resolveServerSupabase();
+    const { supabase } = await requirePermission("candidates:read");
     const result = await listCandidates(supabase, parsedQuery.data);
 
     return NextResponse.json(
@@ -84,7 +84,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { supabase } = await resolveServerSupabase();
+    const { supabase } = await requirePermission("candidates:create");
     const candidate = await createCandidate(supabase, parsed.data);
 
     return NextResponse.json({ ok: true, data: candidate }, { status: 201 });

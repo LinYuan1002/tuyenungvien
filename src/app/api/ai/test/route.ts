@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
 import {
+  AuthError,
+  authErrorToResponse,
+  requirePermission,
+} from "@/lib/auth/session";
+import {
   GeminiServiceError,
   getGeminiModel,
   testGeminiConnection,
@@ -7,14 +12,19 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function GET() {
   const model = getGeminiModel();
 
   try {
+    await requirePermission("system:diagnostics");
     const result = await testGeminiConnection(model);
     return NextResponse.json(result, { status: 200 });
   } catch (error) {
+    if (error instanceof AuthError) {
+      return authErrorToResponse(error);
+    }
     if (error instanceof GeminiServiceError) {
       return NextResponse.json(
         {

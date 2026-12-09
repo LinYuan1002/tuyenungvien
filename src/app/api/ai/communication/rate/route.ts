@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { resolveServerSupabase } from "@/lib/supabase/resolve-client";
+import {
+  AuthError,
+  authErrorToResponse,
+  requirePermission,
+} from "@/lib/auth/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,25 +20,25 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(request: NextRequest) {
-  const json = await request.json().catch(() => null);
-  const parsed = rateSchema.safeParse(json);
+  try {
+    const { supabase } = await requirePermission("ai:consult");
+    const json = await request.json().catch(() => null);
+    const parsed = rateSchema.safeParse(json);
 
-  if (!parsed.success) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: { code: "VALIDATION_ERROR", message: "Dữ liệu đánh giá AI không hợp lệ." },
-      },
-      { status: 400 }
-    );
-  }
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: { code: "VALIDATION_ERROR", message: "Dữ liệu đánh giá AI không hợp lệ." },
+        },
+        { status: 400 }
+      );
+    }
 
-  const { candidate_id, conversation_id, rating, comment } = parsed.data;
-  let saved = false;
+    const { candidate_id, conversation_id, rating, comment } = parsed.data;
+    let saved = false;
 
-  if (UUID_REGEX.test(candidate_id)) {
-    try {
-      const { supabase } = await resolveServerSupabase();
+    if (UUID_REGEX.test(candidate_id)) {
       const { error } = await supabase.from("activities").insert({
         candidate_id,
         activity_type: "ai_screening",
@@ -46,17 +50,23 @@ export async function POST(request: NextRequest) {
         },
       });
       if (!error) saved = true;
-    } catch {
-      saved = false;
     }
-  }
 
-  return NextResponse.json(
-    {
-      ok: true,
-      rating,
-      persistence: { saved },
-    },
-    { status: 200 }
-  );
+    return NextResponse.json(
+      {
+        ok: true,
+        rating,
+        persistence: { saved },
+      },
+      { status: 200 }
+    );
+  } catch (error) {
+    if (error instanceof AuthError) {
+      return authErrorToResponse(error);
+    }
+    return NextResponse.json(
+      { ok: false, error: { code: "UNKNOWN_ERROR", message: "Lỗi lưu đánh giá AI." } },
+      { status: 500 }
+    );
+  }
 }

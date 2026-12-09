@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveServerSupabase } from "@/lib/supabase/resolve-client";
+import { requirePermission } from "@/lib/auth/session";
 import {
   updateCandidateSchema,
   uuidParamSchema,
@@ -35,7 +35,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
       );
     }
 
-    const { supabase } = await resolveServerSupabase();
+    const { supabase } = await requirePermission("candidates:read");
     const candidate = await getCandidateById(supabase, parsedId.data);
 
     return NextResponse.json({ ok: true, data: candidate }, { status: 200 });
@@ -91,7 +91,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       );
     }
 
-    const { supabase } = await resolveServerSupabase();
+    const { supabase } = await requirePermission("candidates:update");
     const updated = await updateCandidate(supabase, parsedId.data, parsed.data);
 
     return NextResponse.json({ ok: true, data: updated }, { status: 200 });
@@ -118,7 +118,7 @@ export async function DELETE(_request: NextRequest, context: RouteContext) {
       );
     }
 
-    const { supabase } = await resolveServerSupabase();
+    const { supabase } = await requirePermission("candidates:delete");
     const result = await deleteCandidate(supabase, parsedId.data);
 
     return NextResponse.json({ ok: true, data: result }, { status: 200 });

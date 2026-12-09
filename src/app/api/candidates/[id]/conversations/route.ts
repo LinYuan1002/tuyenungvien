@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveServerSupabase } from "@/lib/supabase/resolve-client";
+import { requirePermission } from "@/lib/auth/session";
 import {
   createConversationSchema,
   uuidParamSchema,
@@ -42,7 +42,7 @@ export async function POST(
       );
     }
 
-    const { supabase } = await resolveServerSupabase();
+    const { supabase } = await requirePermission("conversations:write");
     const record = await addCandidateConversation(supabase, parsedId.data, parsed.data);
     return NextResponse.json({ ok: true, data: record }, { status: 201 });
   } catch (error) {

@@ -9,11 +9,15 @@ export async function GET() {
 
   if (result.status === "error") {
     const httpStatus =
-      result.code === "MISSING_CONFIG" || result.code === "SCHEMA_NOT_READY"
-        ? 503
-        : result.code === "AUTH_OR_RLS_DENIED"
+      result.code === "UNAUTHENTICATED" || result.code === "SESSION_EXPIRED"
+        ? 401
+        : result.code === "FORBIDDEN" ||
+            result.code === "ACCOUNT_INACTIVE" ||
+            result.code === "AUTH_OR_RLS_DENIED"
           ? 403
-          : 500;
+          : result.code === "MISSING_CONFIG" || result.code === "SCHEMA_NOT_READY"
+            ? 503
+            : 500;
     return NextResponse.json(
       {
         ok: false,

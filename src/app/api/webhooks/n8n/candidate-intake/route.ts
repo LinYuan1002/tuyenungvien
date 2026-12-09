@@ -17,6 +17,7 @@ import { GeminiServiceError } from "@/lib/ai/gemini";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const intakePayloadSchema = z.object({
   idempotency_key: z.string().trim().min(4).max(120).optional(),

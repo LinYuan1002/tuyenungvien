@@ -1,220 +1,172 @@
-# Kiến Trúc Hệ Thống — Recruitment OS (Tokutei Ginou AI Operating System)
+# System Architecture — Recruitment OS v2.0 (AI Recruitment Consultant)
 
-> **Phiên bản:** 0.1.0 (Draft — Chờ phê duyệt)  
-> **Ngày tạo:** 2026-12-08  
-> **Vai trò:** Senior Software Architect  
-> **Tech Stack:** Next.js (App Router) · TypeScript · Supabase · Google Gemini API · n8n
-
----
-
-## 1. Tổng Quan & Mục Tiêu Kiến Trúc
-
-**Recruitment OS** là hệ thống AI điều hành tuyển dụng chuyên biệt cho thị trường lao động **Kỹ năng đặc định Nhật Bản (Tokutei Ginou / 特定技能)**. Khác với ATS truyền thống, hệ thống được thiết kế xoay quanh đặc thù vận hành Tokutei:
-
-- Quản lý hồ sơ đa chiều: trình độ tiếng Nhật (JLPT/JFT-Basic), chứng chỉ tay nghề theo 16 ngành Tokutei, tình trạng lưu trú (Việt Nam / Nhật Bản — Zairyu Card, hạn visa).
-- Quy trình tuyển dụng nhiều chặng: Thu thập ứng viên → Sàng lọc AI → Chuẩn hóa hồ sơ tiếng Nhật (Rirekisho) → Ghép đơn tuyển (Matching) → Phỏng vấn → Naitei (内定) → Xử lý hồ sơ COE/Visa → Nhập cảnh & bàn giao hỗ trợ.
-- Tích hợp **AI (Google Gemini API)** theo nguyên tắc **Human-in-the-Loop (HITL)**: AI tự động trích xuất tài liệu, chấm điểm phù hợp, dịch/chuẩn hóa hồ sơ song ngữ Việt–Nhật và gợi ý hành động; nhân sự tuyển dụng là người duyệt quyết định cuối cùng.
-- Tích hợp **n8n** làm lớp điều phối quy trình tự động hóa (workflow automation) kết nối đa kênh (Zalo, Facebook, LINE, Email, Google Calendar/Sheets) và các tác vụ nền theo lịch (nhắc phỏng vấn, cảnh báo hạn visa/hồ sơ).
-
-### Nguyên tắc thiết kế cốt lõi
-1. **Modular Monolith trước, tách dịch vụ sau:** Khởi đầu gọn gàng với Next.js App Router + Service Layer phân tách rõ theo domain, tránh over-engineering microservices ở giai đoạn đầu.
-2. **Type-safe End-to-End:** TypeScript `strict` + Zod schema validation + kiểu dữ liệu sinh tự động từ PostgreSQL (Supabase).
-3. **Bảo mật dữ liệu cá nhân (PII-first):** Hồ sơ ứng viên Tokutei chứa CCCD, hộ chiếu, thẻ ngoại kiều — bắt buộc áp dụng Supabase RLS, Private Storage Bucket với Signed URL, RBAC và Audit Log.
-4. **AI có kiểm soát & đo lường được:** Mọi lời gọi Gemini API đều đi qua lớp `src/lib/ai/` ở phía server, sử dụng Structured Outputs (JSON Schema), có retry/fallback và lưu `ai_runs` (model, token, latency, chi phí).
-5. **Tích hợp n8n bền vững (Idempotent & Signed):** Giao tiếp giữa Next.js ↔ n8n dùng Webhook có ký chữ ký bí mật (HMAC/Secret Header) và `idempotency_key` để tránh xử lý trùng lặp.
+> **Version:** 2.0.0 (Architecture Upgrade — Pending Approval)  
+> **Date:** 2026-12-08  
+> **Role:** CTO & Senior Software Architect  
+> **Fixed Stack (Do Not Replace):** Next.js App Router · TypeScript · Supabase PostgreSQL · Supabase Auth · Google Gemini API (`@google/genai`) · n8n · Vercel
 
 ---
 
-## 2. Phân Tích Môi Trường Phát Triển Hiện Tại
+## 1. Executive Summary & Architectural Shift (v1.0 → v2.0)
 
-Kết quả khảo sát thực tế tại `/Users/tranquyet/Projects/recruitment-os`:
+Recruitment OS v1.0 established the core Tokutei Ginou (特定技能) SaaS dashboard, Candidate Management (8-tab detail view), Supabase schema with RLS/RBAC, Gemini Interactions API integration, and n8n Candidate Intake automation.
 
-| Thành phần | Trạng thái hiện tại | Đánh giá & Khuyến nghị |
-| :--- | :--- | :--- |
-| **Thư mục dự án** | Trống hoàn toàn (`0` file) | Sạch, sẵn sàng khởi tạo dự án mới |
-| **Hệ điều hành** | macOS 26.7.3 (`x86_64`) | Phù hợp phát triển web/Node.js |
-| **Node.js** | `v22.14.0` (LTS) | Đạt chuẩn cho Next.js 15+, TypeScript 5, `@google/genai` |
-| **npm** | `10.9.2` | Đạt chuẩn, khuyến nghị dùng `npm` thống nhất để tránh lệch lockfile |
-| **Git** | Đã cài (`/usr/bin/git`), chưa `git init` | Khởi tạo Git + `.gitignore` chuẩn ở Phase 1 |
-| **Docker / Supabase CLI / n8n local** | Chưa cài sẵn trong PATH mặc định | Giai đoạn đầu nên dùng **Supabase Cloud** + **n8n Cloud / VPS**, kết hợp `npx supabase` để sinh types & chạy migration |
+**Recruitment OS v2.0** upgrades the platform into an **Approval-First, Multilingual AI Recruitment Consultant & Omnichannel Communication Hub** designed for cross-border Tokutei recruitment (prioritizing **Bahasa Indonesia (`id`)**, **Vietnamese (`vi`)**, and **Japanese (`ja`)**, extensible via configuration).
+
+### Non-Negotiable Architectural Principles
+1. **Approval-First (Zero Autonomous Outbound Messaging):** AI generates drafts, translations, summaries, and profile-update suggestions, but **NEVER** sends an outgoing message or mutates critical candidate data without explicit human approval bound to an exact content version hash (`SHA-256`).
+2. **Modular Services, Single AI Infrastructure:** All AI capabilities run through a single **AI Orchestrator** backed by `@google/genai` (zero OpenAI dependencies, zero redundant model clients).
+3. **Config-Driven Multilinguality:** Language behavior (`id`, `vi`, `ja`, and future locales) is driven by configuration tables and prompt templates—never hardcoded `if (lang === 'id')` branches.
+4. **Official-API-Only Omnichannel Hub:** Every messaging channel plugs into a unified `ChannelAdapter` contract using official vendor APIs only. **Website Chat** is implemented first; WhatsApp, Messenger, Instagram, Zalo OA, and Telegram are staged behind adapters.
+5. **Non-Destructive Database Evolution:** Preserve all 9 existing tables (`profiles`, `candidates`, `job_orders`, `applications`, `documents`, `conversations`, `activities`, `approvals`, `audit_logs`) and extend cleanly via additive migrations without dropping production data.
 
 ---
 
-## 3. Kiến Trúc Tổng Thể (High-Level Architecture)
+## 2. High-Level System Architecture (v2.0)
 
 ```mermaid
 flowchart TB
-    subgraph Clients["1. Presentation Layer (Browser / Mobile Web)"]
-        UI["Next.js App Router UI\n(Dashboard, Pipeline, Candidates, Jobs, AI Copilot)"]
+    subgraph Channels["1. Omnichannel Edge (Official APIs Only)"]
+        WEB["Website Chat Widget\n(Phase 1 Implementation)"]
+        WA["WhatsApp Business Cloud API\n(Adapter Ready)"]
+        META["Meta Messenger & Instagram\n(Adapter Ready)"]
+        ZALO["Zalo Official Account\n(Adapter Ready)"]
+        TG["Telegram Bot API\n(Adapter Ready)"]
     end
 
-    subgraph App["2. Application Layer (Next.js Server — TypeScript)"]
-        MW["Middleware (Auth Session & RBAC Guard)"]
-        SA["Server Actions & Route Handlers (/api/v1/*)"]
-        SVC["Domain Services\n(Candidate, Job, Matching, Pipeline, Document, Visa)"]
-        AI_MOD["AI Orchestration Module\n(@google/genai — Extraction, Matching, Translation)"]
-        WH_IN["Webhook Receiver (/api/webhooks/n8n)\n(HMAC Verify + Idempotency)"]
+    subgraph Hub["2. Omnichannel Communication Hub (Next.js App Router API)"]
+        ADAPTERS["Channel Adapter Layer\n(Normalize Inbound / Deliver Outbound)"]
+        WH_GUARD["Webhook Auth + Idempotency\n(channel_webhook_events)"]
+        DELIVERY["Message Delivery Service\n(Requires Valid Approval Token)"]
     end
 
-    subgraph Data["3. Data & Storage Layer (Supabase)"]
-        AUTH["Supabase Auth (JWT + RBAC Claims)"]
-        PG["PostgreSQL + pgvector\n(RLS Enabled + Audit Logs)"]
-        ST["Supabase Storage\n(Private Buckets: CV, Zairyu, COE Docs)"]
+    subgraph Core["3. Core Application & AI Consultant Services (TypeScript Server-Only)"]
+        ORCH["AI Orchestrator\n(@google/genai — Single Model Layer)"]
+        TRANS["Translation Engine\n(Detect, Translate, Glossary)"]
+        CONS["Consultant Agent\n(Intent, Guided Info Collection, Drafts)"]
+        KB["Knowledge Retrieval Service\n(Approved KB Documents & Chunks)"]
+        SCREEN["Screening Agent\n(Tokutei Eligibility & Scoring)"]
+        FOLLOW["Follow-up Agent\n(Care Schedules & Reminders)"]
+        RISK["Risk Guard\n(Anti-Hallucination, Legal & Policy Blocker)"]
+        APPR["Approval Engine\n(Content Hash Binding & Invalidation)"]
+        PROF["Candidate Profile Service\n(Suggested vs Approved Mutations)"]
+        AUDIT["Audit Logging Service\n(Immutable Append-Only Trail)"]
     end
 
-    subgraph External["4. External AI & Automation"]
-        GEMINI["Google Gemini API\n(Flash cho tác vụ nhanh/rẻ, Pro cho phân tích sâu)"]
-        N8N["n8n Automation Engine\n(Lead Intake, Reminders, Alerts, LINE/Zalo/Email)"]
-        CHANNELS["Kênh ngoài\n(Email, Zalo OA, LINE, Google Calendar, Forms)"]
+    subgraph UI["4. Staff SaaS Administration UI (Next.js + Tailwind)"]
+        INBOX["Multilingual Consultant Inbox\n(Original + VI Translation + AI Draft)"]
+        APPR_UI["Approval Center\n(Approve / Edit-Reapprove / Reject)"]
+        DASH["Overview, Candidates, Job Orders,\nApplications, Analytics, Settings"]
     end
 
-    UI --> MW --> SA
-    SA --> SVC
-    SVC --> AUTH
-    SVC --> PG
-    SVC --> ST
-    SVC --> AI_MOD --> GEMINI
-    SVC -- "Outbound Event Webhook\n(Signed + Event ID)" --> N8N
-    N8N -- "Inbound Callback\n(Signed + Idempotency Key)" --> WH_IN --> SVC
-    N8N <--> CHANNELS
+    subgraph Data["5. Data & Automation Infrastructure"]
+        SUPA[("Supabase PostgreSQL\n22 Tables + pgvector + RLS/RBAC")]
+        AUTH["Supabase Auth\n(JWT + Role Middleware)"]
+        GEMINI["Google Gemini API\n(gemini-3.5-flash-lite / gemini-4-hydrogen)"]
+        N8N["n8n Automation Engine\n(Candidate Intake, Reminders, Alerts)"]
+    end
+
+    WEB & WA & META & ZALO & TG --> WH_GUARD --> ADAPTERS
+    ADAPTERS --> ORCH
+    ORCH --> TRANS & CONS & SCREEN & FOLLOW
+    CONS --> KB
+    ORCH --> RISK
+    RISK --> APPR
+    APPR -->|"Explicit Human Approval\n(Exact Version Hash)"| DELIVERY --> ADAPTERS
+    PROF --> APPR
+    UI --> AUTH --> Core
+    Core --> SUPA
+    ORCH --> GEMINI
+    Core <--> N8N
+    Core --> AUDIT --> SUPA
 ```
 
 ---
 
-## 4. Phân Rã Các Lớp Kiến Trúc (Layered Architecture)
+## 3. End-to-End Message Lifecycle
 
-### 4.1. Presentation Layer (Next.js App Router + Tailwind + shadcn/ui)
-- **Server Components mặc định** cho trang danh sách, chi tiết hồ sơ, báo cáo thống kê (giảm JS gửi xuống client, tối ưu tốc độ tải).
-- **Client Components** chỉ dùng cho tương tác phong phú: Kanban Pipeline kéo-thả, bộ lọc động, form upload tài liệu, khung chat AI Copilot.
-- **Nhóm màn hình chính:**
-  - `Dashboard Điều hành`: KPI phễu tuyển dụng, cảnh báo hồ sơ tắc nghẽn, cảnh báo sắp hết hạn visa/COE.
-  - `Ứng viên (Candidates)`: Danh sách, bộ lọc theo ngành Tokutei / JLPT / vị trí hiện tại (VN/JP), hồ sơ 360°, upload giấy tờ để AI bóc tách.
-  - `Doanh nghiệp & Đơn tuyển (Companies & Jobs)`: Quản lý đối tác Nhật, yêu cầu đơn tuyển (Kyujinhyo), danh sách ứng viên gợi ý bởi AI.
-  - `Pipeline Tuyển dụng`: Bảng Kanban theo từng giai đoạn từ Sourcing → Naitei → COE/Visa → Nhập cảnh.
-  - `AI Copilot & Automation Monitor`: Lịch sử chạy AI, trạng thái workflow n8n, phê duyệt đề xuất của AI.
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Candidate (id / vi / ja)
+    participant H as Omnichannel Hub
+    participant O as AI Orchestrator
+    participant T as Translation Engine
+    participant K as Knowledge Retrieval
+    participant R as Risk Guard
+    participant A as Approval Engine
+    participant S as Human Staff (VI Review)
+    participant D as Message Delivery Service
 
-### 4.2. Application & Domain Layer (Next.js Server + TypeScript)
-- Tách bạch rõ ràng giữa **Transport Layer** (Route Handlers / Server Actions chỉ lo parse input bằng Zod, kiểm tra quyền và trả response) và **Domain Service Layer** (`src/modules/<domain>/service.ts` chứa toàn bộ business logic).
-- **Repository / Data Access Layer**: Gọi Supabase client đã định kiểu (`Database` types sinh từ Supabase CLI), tách biệt truy vấn SQL khỏi logic nghiệp vụ.
-
-### 4.3. Data Layer (Supabase PostgreSQL + Storage + Auth)
-Các thực thể dữ liệu cốt lõi (Core Domain Model):
-
-| Bảng | Vai trò chính |
-| :--- | :--- |
-| `profiles` | Thông tin nhân sự nội bộ & vai trò (`admin`, `manager`, `recruiter`, `doc_specialist`) |
-| `candidates` | Hồ sơ ứng viên Tokutei (thông tin cá nhân, JLPT/JFT, ngành nghề, nơi ở hiện tại, ngày hết hạn visa, nguồn lead, trạng thái) |
-| `candidate_documents` | Metadata giấy tờ (CV, CCCD, hộ chiếu, Zairyu Card, bằng JLPT, chứng chỉ Tokutei), đường dẫn Storage & kết quả AI OCR |
-| `companies` | Doanh nghiệp tiếp nhận tại Nhật & Tổ chức hỗ trợ đăng ký (RSO) |
-| `jobs` | Đơn tuyển dụng (ngành Tokutei, tỉnh/thành phố, số lượng, lương cơ bản, yêu cầu tiếng Nhật, hạn tuyển) |
-| `applications` | Mối liên kết Ứng viên ↔ Đơn tuyển, giai đoạn pipeline hiện tại, điểm AI Matching, kết quả phỏng vấn |
-| `application_events` | Lịch sử chuyển giai đoạn, ghi chú phỏng vấn, mốc Naitei/COE |
-| `visa_checklists` | Theo dõi tiến độ giấy tờ COE / chuyển đổi tư cách lưu trú theo từng ứng viên trúng tuyển |
-| `ai_runs` | Log mọi lần gọi Gemini (task_type, model, input_ref, output_json, tokens, latency_ms, status) |
-| `automation_events` | Outbox/Inbox log cho sự kiện gửi đi và nhận về từ n8n (hỗ trợ retry & chống trùng lặp) |
-
-### 4.4. AI Layer (Google Gemini API — `@google/genai` >= 3.8.0, Interactions API)
-Thiết kế theo mô hình **Task-based Model Routing** (sử dụng các model hiện hành được hỗ trợ chính thức):
-- **Tác vụ tốc độ cao / cân bằng (`gemini-4-hydrogen`, hoặc `gemini-3.5-flash-lite` cho thông lượng lớn):**
-  - Bóc tách thông tin từ ảnh/PDF giấy tờ & CV sang JSON chuẩn hóa (Multimodal + Structured Output).
-  - Sàng lọc nhanh điều kiện cơ bản Tokutei (độ tuổi, chứng chỉ, tiếng Nhật).
-  - Soạn tin nhắn nhắc lịch, tóm tắt ghi chú cuộc gọi.
-- **Tác vụ suy luận sâu / chất lượng cao (`gemini-4-neon` hoặc `gemini-4-argon` / `gemini-4-carbon`):**
-  - Chấm điểm & giải thích chi tiết mức độ phù hợp Ứng viên ↔ Đơn tuyển (Explainable Matching).
-  - Chuyển đổi & hiệu đính hồ sơ Rirekisho tiếng Nhật chuẩn văn phong doanh nghiệp Nhật.
-  - AI Copilot phân tích dữ liệu vận hành và đề xuất hành động ưu tiên.
-
-### 4.5. Automation Layer (n8n)
-Phân định ranh giới trách nhiệm rõ ràng giữa **Next.js** và **n8n**:
-- **Next.js chịu trách nhiệm:** Source of truth về dữ liệu, nghiệp vụ cốt lõi, phân quyền, giao diện người dùng và gọi AI tương tác trực tiếp.
-- **n8n chịu trách nhiệm:** Kết nối kênh ngoài, lịch trình định kỳ (Cron), chuỗi thông báo nhiều bước và tích hợp bên thứ ba.
-
-Các workflow n8n trọng tâm:
-1. **Lead Intake Workflow:** Nhận dữ liệu từ Facebook Lead Ads / Landing Page / Google Form / Zalo → chuẩn hóa → gọi `POST /api/webhooks/n8n/leads` tạo ứng viên mới và kích hoạt AI sàng lọc.
-2. **Interview Reminder Workflow:** Khi Next.js bắn sự kiện `interview.scheduled` → n8n tạo lịch Google Calendar và gửi nhắc nhở trước 24h & 2h qua Email/Zalo/LINE.
-3. **Visa & Document Alert Workflow (Cron hàng ngày):** Truy vấn danh sách ứng viên sắp hết hạn visa (< 60 ngày) hoặc thiếu giấy tờ COE quá hạn → gửi cảnh báo cho Recruiter/Document Specialist.
-4. **Employer Update Workflow:** Khi ứng viên chuyển sang trạng thái `employer_review` (đã được Recruiter duyệt) → gửi gói hồ sơ tiếng Nhật tới doanh nghiệp đối tác.
-
----
-
-## 5. Bảo Mật, Phân Quyền & Vận Hành
-
-1. **Xác thực & Phân quyền (AuthN / AuthZ):**
-   - Dùng Supabase Auth (Email/Password + hỗ trợ Magic Link / SSO sau này).
-   - 4 vai trò nội bộ: `admin`, `manager`, `recruiter`, `doc_specialist`.
-   - Áp dụng **Row Level Security (RLS)** ở tầng PostgreSQL kết hợp kiểm tra quyền ở tầng Server Actions / API Routes.
-2. **Bảo vệ dữ liệu nhạy cảm (PII):**
-   - Toàn bộ file CV, hộ chiếu, thẻ ngoại kiều nằm trong **Private Bucket** của Supabase Storage; chỉ truy cập qua Signed URL có thời hạn ngắn (60–300 giây).
-   - Không lưu khóa bí mật (`GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `N8N_WEBHOOK_SECRET`) trong code hoặc biến `NEXT_PUBLIC_*`.
-3. **Độ tin cậy & Giám sát:**
-   - Validate tất cả biến môi trường khi khởi động bằng `@t3-oss/env-nextjs` hoặc Zod (`src/lib/env.ts`).
-   - Ghi nhận lỗi có cấu trúc (structured logging), audit log cho thao tác thay đổi trạng thái hồ sơ.
-   - Cơ chế `idempotency_key` cho mọi webhook từ n8n.
-
----
-
-## 6. Đề Xuất Cấu Trúc Thư Mục Dự Án
-
-```text
-recruitment-os/
-├── docs/
-│   ├── ARCHITECTURE.md               # Kiến trúc hệ thống (file này)
-│   ├── IMPLEMENTATION_PLAN.md        # Kế hoạch triển khai chi tiết theo giai đoạn
-│   ├── DATABASE_SCHEMA.md            # (Phase 2) Thiết kế bảng, index & RLS chi tiết
-│   └── N8N_WORKFLOWS.md              # (Phase 5) Đặc tả webhook & workflow n8n
-├── supabase/
-│   ├── migrations/                   # SQL migrations được quản lý theo version
-│   └── seed.sql                      # Dữ liệu mẫu ngành Tokutei, công ty, đơn tuyển
-├── n8n/
-│   └── workflows/                    # File JSON export các workflow n8n để quản lý bằng Git
-├── src/
-│   ├── app/                          # Next.js App Router
-│   │   ├── (auth)/                   # Trang đăng nhập, quên mật khẩu
-│   │   ├── (dashboard)/              # Khu vực điều hành sau đăng nhập
-│   │   │   ├── layout.tsx            # Sidebar, Header, Auth Guard
-│   │   │   ├── page.tsx              # Executive Dashboard (KPI & Cảnh báo)
-│   │   │   ├── candidates/           # Quản lý ứng viên & hồ sơ 360°
-│   │   │   ├── companies/            # Doanh nghiệp tiếp nhận & RSO
-│   │   │   ├── jobs/                 # Đơn tuyển dụng (Kyujinhyo)
-│   │   │   ├── pipeline/             # Kanban tuyển dụng & theo dõi COE/Visa
-│   │   │   └── copilot/              # AI Copilot & giám sát Automation
-│   │   └── api/
-│   │       ├── health/               # Health check endpoint
-│   │       ├── ai/                   # Endpoints cho tác vụ AI (extract, match, translate)
-│   │       └── webhooks/
-│   │           └── n8n/              # Webhook nhận sự kiện từ n8n (có xác thực chữ ký)
-│   ├── components/
-│   │   ├── ui/                       # Base UI components (shadcn/ui)
-│   │   ├── layout/                   # Sidebar, Topbar, Navigation
-│   │   └── shared/                   # StatusBadge, DataTable, FileUploader, EmptyState
-│   ├── modules/                      # Domain-driven modules (Service + Schema + Actions)
-│   │   ├── candidates/               # schema.ts, service.ts, actions.ts, components/
-│   │   ├── companies/
-│   │   ├── jobs/
-│   │   ├── pipeline/
-│   │   ├── visa/
-│   │   └── ai-copilot/
-│   ├── lib/
-│   │   ├── env.ts                    # Zod validation cho biến môi trường
-│   │   ├── supabase/                 # client.ts, server.ts, admin.ts, middleware.ts
-│   │   ├── ai/                       # gemini.ts, prompts/, schemas/, logger.ts
-│   │   ├── n8n/                      # client.ts (gửi webhook), verify.ts (HMAC)
-│   │   └── utils/                    # Format ngày, tiền tệ JPY/VND, hằng số ngành Tokutei
-│   └── types/
-│       ├── database.types.ts         # Auto-generated từ Supabase CLI
-│       └── domain.ts                 # Kiểu dữ liệu nghiệp vụ dùng chung
-├── .env.example                      # Mẫu biến môi trường (không chứa secret thật)
-├── next.config.ts
-├── tsconfig.json
-└── package.json
+    C->>H: Sends message (e.g. Bahasa Indonesia)
+    H->>H: Verify webhook + idempotency (channel_webhook_events)
+    H->>H: Persist raw inbound message (messages)
+    H->>O: Trigger AI processing (ai_tasks)
+    O->>T: Detect language ('id') + translate to Vietnamese ('vi')
+    T-->>O: Save message_translations (original preserved)
+    O->>K: Retrieve approved KB chunks (knowledge_chunks)
+    O->>O: Consultant Agent drafts reply ('id') + VI translation + profile suggestions
+    O->>R: Evaluate legal/policy/hallucination/promise risks
+    R-->>A: Create ai_draft_revisions (v1, content_sha256) + pending approval
+    A-->>S: Notify staff in Consultant Inbox & Approval Center
+    S->>A: Reviews VI translation & candidate-language draft
+    alt Approved as-is
+        S->>A: Approve revision v1 (binds approval to content_sha256)
+    else Edited by staff
+        S->>A: Edit draft -> creates revision v2 (invalidates prior approval) -> re-approve v2
+    else Rejected / Escalated
+        S->>A: Reject draft or take over manually
+    end
+    A->>D: Dispatch ONLY verified approved revision
+    D->>H: Deliver via official ChannelAdapter
+    H-->>C: Candidate receives approved reply in their language
+    D->>D: Write message_delivery_logs + audit_logs
 ```
 
 ---
 
-## 7. Các Quyết Định Kiến Trúc Cần Xác Nhận Trước Khi Triển Khai
+## 4. Twelve Modular Core Components
 
-Trước khi bắt đầu Phase 1, cần chốt 4 điểm sau:
-1. **Hạ tầng Supabase & n8n:** Dùng Supabase Cloud + n8n Cloud/VPS ngay từ đầu, hay cần cài Docker để chạy local?
-2. **Ngôn ngữ giao diện (UI):** Tiếng Việt là chính (kèm thuật ngữ Tokutei Nhật–Việt) hay đa ngôn ngữ Việt–Nhật ngay từ MVP?
-3. **Kênh giao tiếp ưu tiên cho n8n ở giai đoạn đầu:** Email + Google Calendar trước, hay tích hợp ngay Zalo OA / Facebook / LINE?
-4. **Quy mô người dùng giai đoạn MVP:** Nội bộ đội tuyển dụng (Internal Ops) trước, hay cần ngay cổng đăng nhập riêng cho doanh nghiệp Nhật (Employer Portal)?
+Detailed contracts are documented in [docs/AI_RECRUITMENT_CONSULTANT.md](file:///Users/tranquyet/Projects/recruitment-os/docs/AI_RECRUITMENT_CONSULTANT.md):
+
+| # | Component | Module Path (Target) | Core Responsibility |
+| :-: | :--- | :--- | :--- |
+| 1 | **AI Orchestrator** | `src/lib/ai/orchestrator.ts` | Single entry point for `@google/genai`, model routing, token budgets, retries, `ai_tasks` lifecycle |
+| 2 | **Translation Engine** | `src/lib/ai/translation.ts` | Language detection, bidirectional translation, domain glossary preservation, `message_translations` |
+| 3 | **Consultant Agent** | `src/lib/ai/consultant-agent.ts` | Intent classification, guided info collection, KB-grounded reply drafts, conversation summarization |
+| 4 | **Knowledge Retrieval Service** | `src/modules/knowledge/retrieval.ts` | Retrieves ONLY `approved` chunks from `knowledge_documents` / `knowledge_chunks` (FTS + `pgvector`) |
+| 5 | **Screening Agent** | `src/lib/ai/screening-agent.ts` | Tokutei eligibility scoring, stage recommendation, bilingual summaries *(existing — integrate with Orchestrator)* |
+| 6 | **Candidate Profile Service** | `src/modules/candidates/service.ts` | Candidate CRUD + staging AI-suggested profile updates behind Approval Engine *(existing — extend)* |
+| 7 | **Follow-up Agent** | `src/lib/ai/followup-agent.ts` | Proposes follow-up care schedules and reminder drafts (drafts require approval before sending) |
+| 8 | **Risk Guard** | `src/lib/ai/risk-guard.ts` | Deterministic + AI policy gate blocking promises (salary/fees/visa), legal rulings, and ungrounded answers |
+| 9 | **Approval Engine** | `src/modules/approvals/engine.ts` | State machine, `SHA-256` content version binding, automatic invalidation on edit, RBAC sign-off |
+| 10 | **Omnichannel Communication Hub** | `src/modules/omnichannel/hub.ts` | Unified thread/message persistence, adapter registry, webhook ingestion & idempotency |
+| 11 | **Message Delivery Service** | `src/modules/omnichannel/delivery.ts` | Outbound gatekeeper: refuses delivery unless a valid, non-invalidated approval matches `content_sha256` |
+| 12 | **Audit Logging Service** | `src/modules/audit/service.ts` | Immutable append-only `audit_logs` for every AI run, translation, approval decision, edit, and delivery |
+
+---
+
+## 5. API Boundaries
+
+| Boundary | Routes | Auth & Policy |
+| :--- | :--- | :--- |
+| **Auth & Session** | `/login`, `/api/auth/*`, `src/middleware.ts` | Supabase Auth JWT cookies; blocks unauthenticated dashboard access |
+| **Omnichannel Inbound** | `POST /api/channels/[provider]/webhook`, `POST /api/channels/website/messages` | Provider signature verification + `channel_webhook_events` idempotency |
+| **Consultant Inbox & Drafts** | `GET /api/conversations`, `GET /api/conversations/[id]/messages`, `POST /api/conversations/[id]/drafts` | Authenticated staff (RLS enforced) |
+| **Approval Engine** | `GET /api/approvals`, `POST /api/approvals/[id]/approve`, `POST /api/approvals/[id]/reject`, `POST /api/drafts/[id]/revisions` | `admin` / `manager` / authorized reviewer; verifies `content_sha256` |
+| **Outbound Delivery** | `POST /api/messages/[id]/deliver` | Internal/staff trigger; hard-gated by `ApprovalEngine.verifyDeliveryGrant()` |
+| **Knowledge Base** | `GET/POST/PATCH /api/knowledge/documents` | `admin` / `manager` approval required before chunks become retrievable |
+| **n8n Automation** | `POST /api/webhooks/n8n/candidate-intake`, `GET /api/webhooks/n8n/executions` | HMAC-SHA256 / secret header + idempotency *(existing — preserve)* |
+| **Health & Diagnostics** | `GET /api/health`, `GET /api/supabase/test`, `GET /api/ai/test` | Server-only checks, zero key exposure *(existing — preserve)* |
+
+---
+
+## 6. Related Architecture Documents
+
+- [docs/IMPLEMENTATION_PLAN.md](file:///Users/tranquyet/Projects/recruitment-os/docs/IMPLEMENTATION_PLAN.md) — Phased v2.0 roadmap & acceptance criteria
+- [docs/AI_RECRUITMENT_CONSULTANT.md](file:///Users/tranquyet/Projects/recruitment-os/docs/AI_RECRUITMENT_CONSULTANT.md) — Detailed 12-component design & prompt/risk guardrails
+- [docs/DATABASE_DESIGN.md](file:///Users/tranquyet/Projects/recruitment-os/docs/DATABASE_DESIGN.md) — Existing 9 tables + 13 new tables, conflict resolution, ERD, RLS & retention
+- [docs/APPROVAL_WORKFLOW.md](file:///Users/tranquyet/Projects/recruitment-os/docs/APPROVAL_WORKFLOW.md) — Approval-First state machine, content-version binding & invalidation rules
+- [docs/MULTILINGUAL_DESIGN.md](file:///Users/tranquyet/Projects/recruitment-os/docs/MULTILINGUAL_DESIGN.md) — Config-driven `id`/`vi`/`ja`+ translation architecture & terminology preservation
+- [docs/OMNICHANNEL_DESIGN.md](file:///Users/tranquyet/Projects/recruitment-os/docs/OMNICHANNEL_DESIGN.md) — Official-API provider adapters & Website Chat Phase 1 design
+- [docs/SECURITY_AND_PRIVACY.md](file:///Users/tranquyet/Projects/recruitment-os/docs/SECURITY_AND_PRIVACY.md) — Security model, PII compliance, RBAC/RLS & prompt-injection defenses

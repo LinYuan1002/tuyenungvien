@@ -1,5 +1,5 @@
 import "server-only";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { AuthError, requirePermission } from "@/lib/auth/session";
 import { classifyPostgrestError, SupabaseServiceError } from "@/lib/supabase/errors";
 import { PIPELINE_STAGES, TOKUTEI_SECTORS } from "@/lib/utils/tokutei";
 
@@ -89,6 +89,17 @@ export interface ApprovalRow {
 }
 
 function toErrorState<T>(error: unknown): QueryState<T> {
+  if (error instanceof AuthError) {
+    return {
+      status: "error",
+      code: error.code,
+      message: error.message,
+      hint:
+        error.httpStatus === 401
+          ? "Vui lòng đăng nhập lại tại /login."
+          : "Liên hệ quản trị viên để được cấp quyền truy cập phù hợp.",
+    };
+  }
   if (error instanceof SupabaseServiceError) {
     return {
       status: "error",
@@ -107,7 +118,7 @@ function toErrorState<T>(error: unknown): QueryState<T> {
 
 export async function fetchOverviewMetrics(): Promise<QueryState<OverviewMetrics>> {
   try {
-    const admin = createSupabaseAdminClient();
+    const { supabase: admin } = await requirePermission("dashboard:view");
 
     const [
       candidatesRes,
@@ -232,7 +243,7 @@ export async function fetchOverviewMetrics(): Promise<QueryState<OverviewMetrics
 
 export async function fetchJobOrders(): Promise<QueryState<JobOrderRow[]>> {
   try {
-    const admin = createSupabaseAdminClient();
+    const { supabase: admin } = await requirePermission("dashboard:view");
     const { data, error } = await admin
       .from("job_orders")
       .select(
@@ -254,7 +265,7 @@ export async function fetchJobOrders(): Promise<QueryState<JobOrderRow[]>> {
 
 export async function fetchApplications(): Promise<QueryState<ApplicationRow[]>> {
   try {
-    const admin = createSupabaseAdminClient();
+    const { supabase: admin } = await requirePermission("dashboard:view");
     const { data, error } = await admin
       .from("applications")
       .select(
@@ -276,7 +287,7 @@ export async function fetchApplications(): Promise<QueryState<ApplicationRow[]>>
 
 export async function fetchApprovals(): Promise<QueryState<ApprovalRow[]>> {
   try {
-    const admin = createSupabaseAdminClient();
+    const { supabase: admin } = await requirePermission("dashboard:view");
     const { data, error } = await admin
       .from("approvals")
       .select(
@@ -298,7 +309,7 @@ export async function fetchApprovals(): Promise<QueryState<ApprovalRow[]>> {
 
 export async function fetchCandidatesList() {
   try {
-    const admin = createSupabaseAdminClient();
+    const { supabase: admin } = await requirePermission("dashboard:view");
     const { data, error } = await admin
       .from("candidates")
       .select(

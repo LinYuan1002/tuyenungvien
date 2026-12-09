@@ -1,0 +1,319 @@
+import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { classifyGeminiError, getGeminiClient, getGeminiModel } from "@/lib/ai/gemini";
+import {
+  canonicalizeDraftText,
+  computeDraftContentSha256,
+  type DraftKind,
+} from "@/modules/ai/canonical-hash";
+import { evaluateDraftRisk, type RiskAssessment } from "@/modules/ai/risk-guard";
+import {
+  retrieveApprovedKnowledge,
+  type RetrievedKnowledgeChunk,
+} from "@/modules/knowledge/retrieval";
+import {
+  getLanguageConfig,
+  normalizeLanguageCode,
+  STAFF_REVIEW_LANGUAGE,
+} from "@/modules/multilingual/config";
+import { translateMessage } from "@/modules/multilingual/translation-engine";
+
+export interface ConsultationInput {
+  candidateMessage: string;
+  candidateLanguageHint?: string | null;
+  preferredReplyLanguage?: string | null;
+  tokuteiSector?: string | null;
+  candidateContext?: {
+    fullName?: string | null;
+    nationality?: string | null;
+    jlptLevel?: string | null;
+    locationStatus?: string | null;
+    stage?: string | null;
+  };
+  recentHistory?: Array<{ role: "candidate" | "staff"; content: string }>;
+  draftKind?: DraftKind;
+}
+
+export interface ConsultationResult {
+  detectedLanguage: string;
+  targetLanguage: string;
+  originalMessage: string;
+  candidateMessageVi: string;
+  intent: string;
+  draftKind: DraftKind;
+  draftReply: string;
+  staffTranslationVi: string;
+  contentSha256: string;
+  conversationSummaryVi: string;
+  suggestedProfileUpdates: Record<string, string | boolean | null>;
+  knowledgeSource: "database_approved" | "builtin_fallback";
+  kbChunksUsed: RetrievedKnowledgeChunk[];
+  risk: RiskAssessment;
+  approvalRequired: true;
+  autonomousSendAllowed: false;
+  modelUsed: string;
+  latencyMs: number;
+}
+
+function buildConsultantPrompt(params: {
+  originalMessage: string;
+  candidateMessageVi: string;
+  targetLanguage: string;
+  kbChunks: RetrievedKnowledgeChunk[];
+  candidateContext?: ConsultationInput["candidateContext"];
+  recentHistory?: ConsultationInput["recentHistory"];
+}): string {
+  const targetCfg = getLanguageConfig(params.targetLanguage);
+  const kbBlock =
+    params.kbChunks.length > 0
+      ? params.kbChunks
+          .map((c, idx) => `[KB-${idx + 1} | ${c.docCode}] ${c.title}: ${c.content}`)
+          .join("\n")
+      : "(NO APPROVED KNOWLEDGE CHUNKS MATCHED THIS QUESTION — DO NOT INVENT FACTS. Politely inform the candidate that a human recruitment consultant will verify and follow up.)";
+
+  const historyBlock =
+    params.recentHistory && params.recentHistory.length > 0
+      ? params.recentHistory
+          .slice(-6)
+          .map((h) => `${h.role === "candidate" ? "Candidate" : "Staff"}: ${h.content}`)
+          .join("\n")
+      : "(First turn)";
+
+  const profileBlock = params.candidateContext
+    ? JSON.stringify(params.candidateContext)
+    : "(Not provided)";
+
+  return [
+    "You are the AI Recruitment Consultant for Recruitment OS (Tokutei Ginou / 特定技能).",
+    "This is an APPROVAL-FIRST system: you ONLY generate a draft reply for human staff review. You NEVER send messages or make final recruitment decisions.",
+    "",
+    "STRICT SAFETY & GROUNDING RULES:",
+    "1. Ground ALL factual claims strictly in the Approved Knowledge Base below. If information is missing, say clearly that human staff will verify.",
+    "2. NEVER guarantee visa/COE approval, job placement, Naitei, exact unverified salaries, or zero/fixed fees.",
+    "3. NEVER give legal or immigration rulings (overstay, runaway, criminal record, prior visa denial, contract disputes, Tokutei 2 family sponsorship). Escalate to human staff.",
+    `4. Write draft_reply in ${targetCfg.name} (${targetCfg.nativeName}, code="${targetCfg.code}"). Tone: ${targetCfg.toneGuideline}`,
+    "5. Write staff_translation_vi as a faithful Vietnamese translation of draft_reply so Vietnamese staff can review and approve it.",
+    "6. Extract only explicitly stated candidate facts into suggested_profile_updates (or {} if none).",
+    "",
+    "Return ONLY valid JSON with exact keys:",
+    JSON.stringify({
+      intent:
+        "eligibility_check | sector_inquiry | process_inquiry | document_inquiry | salary_fee_inquiry | legal_escalation | profile_submission | general_greeting | other",
+      draft_reply: "<reply in target language>",
+      staff_translation_vi: "<faithful Vietnamese translation of draft_reply>",
+      conversation_summary_vi: "<1-2 sentence Vietnamese summary>",
+      suggested_profile_updates: {},
+      has_staff_escalation_notice: true,
+    }),
+    "",
+    "Approved Knowledge Base:",
+    kbBlock,
+    "",
+    `Candidate Profile Context: ${profileBlock}`,
+    "",
+    "Recent Conversation History:",
+    historyBlock,
+    "",
+    `Candidate Message (Original): ${params.originalMessage}`,
+    `Candidate Message (Vietnamese Translation): ${params.candidateMessageVi}`,
+  ].join("\n");
+}
+
+function parseConsultantJson(raw: string): {
+  intent: string;
+  draftReply: string;
+  staffTranslationVi: string;
+  conversationSummaryVi: string;
+  suggestedProfileUpdates: Record<string, string | boolean | null>;
+  hasStaffEscalationNotice: boolean;
+} {
+  const match = raw.trim().match(/\{[\s\S]*\}/);
+  if (match) {
+    try {
+      const parsed = JSON.parse(match[0]) as Record<string, unknown>;
+      const draftReply =
+        typeof parsed.draft_reply === "string" ? canonicalizeDraftText(parsed.draft_reply) : "";
+      const staffTranslationVi =
+        typeof parsed.staff_translation_vi === "string"
+          ? canonicalizeDraftText(parsed.staff_translation_vi)
+          : draftReply;
+      const conversationSummaryVi =
+        typeof parsed.conversation_summary_vi === "string"
+          ? parsed.conversation_summary_vi.trim()
+          : "";
+      const intent = typeof parsed.intent === "string" ? parsed.intent.trim() : "other";
+      const updatesRaw =
+        parsed.suggested_profile_updates &&
+        typeof parsed.suggested_profile_updates === "object" &&
+        !Array.isArray(parsed.suggested_profile_updates)
+          ? (parsed.suggested_profile_updates as Record<string, unknown>)
+          : {};
+
+      const cleanUpdates: Record<string, string | boolean | null> = {};
+      for (const [k, v] of Object.entries(updatesRaw)) {
+        if (typeof v === "string" || typeof v === "boolean" || v === null) {
+          cleanUpdates[k] = v;
+        }
+      }
+
+      if (draftReply) {
+        return {
+          intent,
+          draftReply,
+          staffTranslationVi: staffTranslationVi || draftReply,
+          conversationSummaryVi: conversationSummaryVi || "Đã tạo bản nháp tư vấn chờ nhân sự duyệt.",
+          suggestedProfileUpdates: cleanUpdates,
+          hasStaffEscalationNotice: Boolean(parsed.has_staff_escalation_notice),
+        };
+      }
+    } catch {
+      // Fall through to safe fallback
+    }
+  }
+
+  const fallback = canonicalizeDraftText(raw) ||
+    "Cảm ơn bạn đã nhắn tin. Chuyên viên tuyển dụng của chúng tôi sẽ kiểm tra thông tin và phản hồi bạn sớm nhất.";
+  return {
+    intent: "other",
+    draftReply: fallback,
+    staffTranslationVi: fallback,
+    conversationSummaryVi: "Đã tạo bản nháp tư vấn chờ nhân sự duyệt.",
+    suggestedProfileUpdates: {},
+    hasStaffEscalationNotice: true,
+  };
+}
+
+/**
+ * AI Recruitment Consultant Orchestrator (Phase 2).
+ * Coordinates:
+ *   1. Inbound language detection & Vietnamese translation for staff
+ *   2. Approved-Only Knowledge Base retrieval
+ *   3. Gemini Consultant draft generation (candidate language + VI staff translation)
+ *   4. Deterministic Risk Guard evaluation
+ *   5. Canonical Hash v1 (UTF-8 SHA-256) binding
+ *
+ * Approval-First Guarantee: NEVER sends any message autonomously.
+ */
+export async function runRecruitmentConsultant(
+  supabase: SupabaseClient,
+  input: ConsultationInput
+): Promise<ConsultationResult> {
+  const startedAt = Date.now();
+  const originalMessage = input.candidateMessage.trim();
+  const draftKind: DraftKind = input.draftKind ?? "outbound_reply";
+
+  // 1. Detect candidate language & translate incoming message to Vietnamese for staff
+  const inboundTranslation = await translateMessage({
+    text: originalMessage,
+    sourceLanguage: input.candidateLanguageHint ?? undefined,
+    targetLanguage: STAFF_REVIEW_LANGUAGE,
+    contextNote: "Incoming message from Tokutei Ginou candidate for Vietnamese staff review.",
+  });
+
+  const detectedLanguage = inboundTranslation.detectedLanguage;
+  const targetLanguage = input.preferredReplyLanguage
+    ? normalizeLanguageCode(input.preferredReplyLanguage)
+    : detectedLanguage;
+
+  // 2. Retrieve ONLY approved Knowledge Base chunks using bilingual query (original + VI)
+  const kbQuery = `${originalMessage} ${inboundTranslation.translatedText}`.trim();
+  const kbResult = await retrieveApprovedKnowledge(supabase, {
+    query: kbQuery,
+    tokuteiSector: input.tokuteiSector,
+    languageCode: targetLanguage,
+    limit: 5,
+  });
+
+  // 3. Call Gemini Consultant (@google/genai) with automatic fast-model fallback
+  const client = getGeminiClient();
+  const primaryModel = getGeminiModel();
+  const modelCandidates = Array.from(
+    new Set([primaryModel, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+  );
+
+  const prompt = buildConsultantPrompt({
+    originalMessage,
+    candidateMessageVi: inboundTranslation.translatedText,
+    targetLanguage,
+    kbChunks: kbResult.chunks,
+    candidateContext: input.candidateContext,
+    recentHistory: input.recentHistory,
+  });
+
+  let usedModel = primaryModel;
+  let lastError: unknown = null;
+  let rawOutput = "";
+
+  try {
+    for (const candidateModel of modelCandidates) {
+      usedModel = candidateModel;
+      try {
+        const interaction = await client.interactions.create({
+          model: candidateModel,
+          input: prompt,
+          store: false,
+        });
+        rawOutput = (interaction.output_text ?? "").trim();
+        break;
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message.toLowerCase() : "";
+        const retryable =
+          msg.includes("429") ||
+          msg.includes("503") ||
+          msg.includes("quota") ||
+          msg.includes("high demand") ||
+          msg.includes("service_unavailable") ||
+          msg.includes("unusable");
+        if (!retryable) {
+          throw err;
+        }
+      }
+    }
+
+    if (!rawOutput && lastError) {
+      throw lastError;
+    }
+  } catch (error) {
+    throw classifyGeminiError(error, usedModel);
+  }
+
+  const parsed = parseConsultantJson(rawOutput);
+
+  // 4. Deterministic Risk Guard evaluation
+  const risk = evaluateDraftRisk({
+    candidateMessage: `${originalMessage}\n${inboundTranslation.translatedText}`,
+    draftReply: `${parsed.draftReply}\n${parsed.staffTranslationVi}`,
+    kbChunkCount: kbResult.chunks.length,
+    hasStaffEscalationNotice: parsed.hasStaffEscalationNotice,
+  });
+
+  // 5. Canonical Hash v1 (matches PostgreSQL Migration 0005 Rev 3)
+  const contentSha256 = computeDraftContentSha256({
+    draftKind,
+    targetLanguage,
+    draftContent: parsed.draftReply,
+    suggestedPayload: parsed.suggestedProfileUpdates,
+  });
+
+  return {
+    detectedLanguage,
+    targetLanguage,
+    originalMessage,
+    candidateMessageVi: inboundTranslation.translatedText,
+    intent: parsed.intent,
+    draftKind,
+    draftReply: parsed.draftReply,
+    staffTranslationVi: parsed.staffTranslationVi,
+    contentSha256,
+    conversationSummaryVi: parsed.conversationSummaryVi,
+    suggestedProfileUpdates: parsed.suggestedProfileUpdates,
+    knowledgeSource: kbResult.source,
+    kbChunksUsed: kbResult.chunks,
+    risk,
+    approvalRequired: true,
+    autonomousSendAllowed: false,
+    modelUsed: usedModel,
+    latencyMs: Date.now() - startedAt,
+  };
+}

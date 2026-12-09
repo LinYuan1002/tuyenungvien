@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveServerSupabase } from "@/lib/supabase/resolve-client";
+import { requirePermission } from "@/lib/auth/session";
 import {
   createActivitySchema,
   uuidParamSchema,
@@ -42,7 +42,7 @@ export async function POST(
       );
     }
 
-    const { supabase } = await resolveServerSupabase();
+    const { supabase } = await requirePermission("activities:write");
     const record = await addCandidateActivity(supabase, parsedId.data, parsed.data);
     return NextResponse.json({ ok: true, data: record }, { status: 201 });
   } catch (error) {

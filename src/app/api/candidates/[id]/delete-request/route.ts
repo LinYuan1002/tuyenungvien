@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveServerSupabase } from "@/lib/supabase/resolve-client";
+import { requirePermission } from "@/lib/auth/session";
 import {
   deleteRequestSchema,
   uuidParamSchema,
@@ -41,7 +41,7 @@ export async function POST(
       );
     }
 
-    const { supabase } = await resolveServerSupabase();
+    const { supabase } = await requirePermission("candidates:request_delete");
     const approval = await requestCandidateDeletion(supabase, parsedId.data, parsed.data);
     return NextResponse.json({ ok: true, data: approval }, { status: 201 });
   } catch (error) {

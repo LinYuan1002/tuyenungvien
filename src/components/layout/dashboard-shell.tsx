@@ -8,6 +8,7 @@ import {
   Users,
   Briefcase,
   FileCheck2,
+  MessageSquare,
   Bot,
   ShieldCheck,
   BarChart3,
@@ -16,6 +17,7 @@ import {
   Menu,
   X,
   Bell,
+  LogOut,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 
@@ -24,6 +26,7 @@ export const NAV_ITEMS = [
   { href: "/candidates", label: "Candidates", badge: "Ứng viên", icon: Users },
   { href: "/job-orders", label: "Job Orders", badge: "Đơn tuyển", icon: Briefcase },
   { href: "/applications", label: "Applications", badge: "Hồ sơ", icon: FileCheck2 },
+  { href: "/inbox", label: "Consultant Inbox", badge: "Đa ngôn ngữ", icon: MessageSquare },
   { href: "/ai-agents", label: "AI Agents", badge: "Gemini AI", icon: Bot },
   { href: "/approvals", label: "Approval Center", badge: "Phê duyệt", icon: ShieldCheck },
   { href: "/analytics", label: "Analytics", badge: "Phân tích", icon: BarChart3 },
@@ -38,17 +41,41 @@ interface DashboardShellProps {
     n8n: boolean;
   };
   environment: string;
+  user: {
+    fullName: string;
+    email: string;
+    role: string;
+  };
 }
 
 export function DashboardShell({
   children,
   integrations,
   environment,
+  user,
 }: DashboardShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const initials = user.fullName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? "")
+    .join("") || "RO";
+
+  async function handleLogout() {
+    setLoggingOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      router.replace("/login");
+      router.refresh();
+    }
+  }
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -248,17 +275,28 @@ export function DashboardShell({
               className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-slate-100"
             >
               <div className="flex h-8 w-8 items-center justify-center rounded-full bg-teal-600 text-xs font-semibold text-white">
-                QT
+                {initials}
               </div>
               <div className="hidden text-left sm:block">
                 <p className="text-xs font-semibold text-slate-900">
-                  Quản trị viên
+                  {user.fullName}
                 </p>
-                <p className="text-[11px] text-slate-500">
-                  Admin · Tokutei Ops
+                <p className="text-[11px] font-medium text-teal-700">
+                  {user.role}
                 </p>
               </div>
             </Link>
+
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              disabled={loggingOut}
+              title="Đăng xuất"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-60"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Đăng xuất</span>
+            </button>
           </div>
         </header>
 

@@ -1,13 +1,15 @@
 import { env, getIntegrationStatus } from "@/lib/env";
 import { PageHeader, StatusBadge } from "@/components/shared/data-states";
 import { ConnectionTester } from "@/components/dashboard/connection-tester";
+import { ChannelConnectionsPanel } from "@/components/settings/channel-connections-panel";
 
 const RBAC_MATRIX = [
-  { role: "admin", scope: "Toàn quyền dữ liệu, quản lý profiles, duyệt approvals, xem audit_logs" },
-  { role: "manager", scope: "Đọc/ghi nghiệp vụ tuyển dụng, duyệt approvals, xem audit_logs" },
-  { role: "recruiter", scope: "Đọc/ghi ứng viên, hồ sơ ứng tuyển, upload giấy tờ, tạo yêu cầu duyệt" },
-  { role: "doc_specialist", scope: "Đọc ứng viên/đơn tuyển, quản lý & xác minh giấy tờ COE/Visa" },
-  { role: "viewer", scope: "Chỉ đọc số liệu cơ bản; không xem được giấy tờ PII và audit_logs" },
+  { role: "SUPER_ADMIN", scope: "Toàn quyền hệ thống, gán/thu hồi vai trò profiles.role, cấu hình kênh, duyệt mọi approval" },
+  { role: "ADMIN", scope: "Quản trị tuyển dụng, bật/tắt kênh mạng xã hội, duyệt mọi loại approval (trừ đổi role admin/super_admin)" },
+  { role: "RECRUITER", scope: "Đọc/ghi ứng viên phụ trách & intake pool, tạo yêu cầu duyệt, xem hội thoại" },
+  { role: "CONSULTANT", scope: "Tư vấn ứng viên đa ngôn ngữ trong Inbox, duyệt outbound_reply mức rủi ro low/medium trong phạm vi ứng viên" },
+  { role: "DOCUMENT_STAFF", scope: "Quản lý & xác minh giấy tờ hồ sơ COE/Visa của ứng viên trong phạm vi phụ trách" },
+  { role: "VIEWER", scope: "Chỉ đọc danh mục non-PII (Job Orders, Knowledge Base đã duyệt); bị chặn đọc PII ứng viên & tin nhắn" },
 ] as const;
 
 export default function SettingsPage() {
@@ -17,7 +19,7 @@ export default function SettingsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Cấu hình tích hợp hạ tầng, kiểm tra kết nối trực tiếp và ma trận phân quyền RBAC."
+        description="Cấu hình hạ tầng, kết nối kênh mạng xã hội chính thức (Meta / Zalo OA) và ma trận phân quyền 6 vai trò."
       />
 
       <section className="grid gap-6 lg:grid-cols-2">
@@ -70,14 +72,16 @@ export default function SettingsPage() {
         </div>
       </section>
 
+      <ChannelConnectionsPanel appUrl={env.NEXT_PUBLIC_APP_URL} />
+
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
         <div className="border-b border-slate-200 px-5 py-4">
           <h2 className="text-sm font-semibold text-slate-900">
-            Ma trận phân quyền RBAC (Row Level Security)
+            Ma trận phân quyền 6 vai trò chuẩn (Migration 0005 Revision 3)
           </h2>
           <p className="text-xs text-slate-500">
-            Áp dụng tại tầng PostgreSQL qua migration{" "}
-            <code>202612080002_rls_and_rbac.sql</code>
+            Thực thi đồng bộ tại tầng PostgreSQL RLS & Triggers qua{" "}
+            <code>202612080005_security_rls_grants.sql</code>
           </p>
         </div>
         <div className="overflow-x-auto">

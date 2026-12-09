@@ -1,42 +1,27 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { requireAuth, type AuthenticatedContext } from "@/lib/auth/session";
+import type { AppRole } from "@/lib/auth/roles";
 
 export interface ResolvedSupabaseContext {
   supabase: SupabaseClient;
-  authMode: "user_rls" | "server_admin";
-  userId: string | null;
+  authMode: "user_rls";
+  userId: string;
+  role: AppRole;
+  auth: AuthenticatedContext;
 }
 
 /**
- * Resolves the appropriate server-side Supabase client:
- * - If a user is signed in via Supabase Auth cookies, uses the SSR Publishable-key client
- *   so PostgreSQL Row Level Security (RLS) is strictly enforced for that user's role.
- * - If no auth session cookie exists yet (internal admin console before Auth UI login),
- *   uses the server-only Secret-key client.
+ * Strictly resolves the authenticated user's RLS-enforced Supabase client.
+ * Unauthenticated calls always throw AuthError (HTTP 401); no privileged fallback exists.
  */
 export async function resolveServerSupabase(): Promise<ResolvedSupabaseContext> {
-  try {
-    const ssrClient = await createSupabaseServerClient();
-    const {
-      data: { user },
-    } = await ssrClient.auth.getUser();
-
-    if (user) {
-      return {
-        supabase: ssrClient,
-        authMode: "user_rls",
-        userId: user.id,
-      };
-    }
-  } catch {
-    // Fall through to server admin client if SSR cookie context is unavailable.
-  }
-
+  const auth = await requireAuth();
   return {
-    supabase: createSupabaseAdminClient(),
-    authMode: "server_admin",
-    userId: null,
+    supabase: auth.supabase,
+    authMode: "user_rls",
+    userId: auth.user.id,
+    role: auth.role,
+    auth,
   };
 }

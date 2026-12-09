@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { requirePermission } from "@/lib/auth/session";
 import { classifyPostgrestError } from "@/lib/supabase/errors";
 import { handleSupabaseRouteError } from "@/modules/candidates/service";
 
@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    const supabase = createSupabaseAdminClient();
+    const { supabase } = await requirePermission("n8n:view_executions");
 
     const [logsRes, alertsRes] = await Promise.all([
       supabase

@@ -1,14 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import {
+  AuthError,
+  authErrorToResponse,
+  requirePermission,
+} from "@/lib/auth/session";
 import { GeminiServiceError } from "@/lib/ai/gemini";
 import {
   MAX_COMMUNICATION_INPUT_CHARS,
   runCommunicationAgent,
 } from "@/lib/ai/communication-agent";
-import { resolveServerSupabase } from "@/lib/supabase/resolve-client";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const chatRequestSchema = z.object({
   candidate_id: z.string().trim().min(1, "Cần liên kết hội thoại với một ứng viên"),
@@ -38,6 +43,7 @@ const UUID_REGEX =
 
 export async function POST(request: NextRequest) {
   try {
+    const { supabase: supabaseClient } = await requirePermission("ai:consult");
     const json = await request.json().catch(() => null);
     const parsed = chatRequestSchema.safeParse(json);
 
@@ -66,28 +72,19 @@ export async function POST(request: NextRequest) {
       reason: isUuid ? undefined : "NON_UUID_TEST_CANDIDATE",
     };
 
-    // Attempt Supabase context lookup if candidate_id is a real UUID
-    let supabaseClient: Awaited<ReturnType<typeof resolveServerSupabase>>["supabase"] | null =
-      null;
-    try {
-      const resolved = await resolveServerSupabase();
-      supabaseClient = resolved.supabase;
+    // Attempt Supabase context lookup if candidate_id is a real UUID (RLS-enforced)
+    if (isUuid) {
+      const { data: cand, error: candErr } = await supabaseClient
+        .from("candidates")
+        .select(
+          "candidate_code, full_name, nationality, jlpt_level, tokutei_sector, location_status, stage"
+        )
+        .eq("id", candidate_id)
+        .maybeSingle();
 
-      if (isUuid) {
-        const { data: cand, error: candErr } = await supabaseClient
-          .from("candidates")
-          .select(
-            "candidate_code, full_name, nationality, jlpt_level, tokutei_sector, location_status, stage"
-          )
-          .eq("id", candidate_id)
-          .maybeSingle();
-
-        if (!candErr && cand) {
-          candidateContext = `Mã: ${cand.candidate_code ?? "N/A"}, Tên: ${cand.full_name}, Quốc tịch: ${cand.nationality}, Tiếng Nhật: ${cand.jlpt_level}, Ngành: ${cand.tokutei_sector}, Cư trú: ${cand.location_status}, Trạng thái: ${cand.stage}`;
-        }
+      if (!candErr && cand) {
+        candidateContext = `Mã: ${cand.candidate_code ?? "N/A"}, Tên: ${cand.full_name}, Quốc tịch: ${cand.nationality}, Tiếng Nhật: ${cand.jlpt_level}, Ngành: ${cand.tokutei_sector}, Cư trú: ${cand.location_status}, Trạng thái: ${cand.stage}`;
       }
-    } catch {
-      persistenceStatus = { saved: false, reason: "SUPABASE_UNAVAILABLE" };
     }
 
     // Mode A: Human staff has taken over the conversation (bypass AI)
@@ -219,6 +216,9 @@ export async function POST(request: NextRequest) {
       { status: 200 }
     );
   } catch (error) {
+    if (error instanceof AuthError) {
+      return authErrorToResponse(error);
+    }
     if (error instanceof GeminiServiceError) {
       return NextResponse.json(
         {

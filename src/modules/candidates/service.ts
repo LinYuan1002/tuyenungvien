@@ -1,5 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { AuthError } from "@/lib/auth/session";
 import { classifyPostgrestError, SupabaseServiceError } from "@/lib/supabase/errors";
 import type {
   CandidateRecord,
@@ -375,6 +376,19 @@ export async function requestCandidateDeletion(
 }
 
 export function handleSupabaseRouteError(error: unknown) {
+  if (error instanceof AuthError) {
+    return {
+      status: error.httpStatus,
+      body: {
+        ok: false,
+        error: {
+          code: error.code,
+          message: error.message,
+        },
+      },
+    };
+  }
+
   if (error instanceof SupabaseServiceError) {
     return {
       status: error.httpStatus,

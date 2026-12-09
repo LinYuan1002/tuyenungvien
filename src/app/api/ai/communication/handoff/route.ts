@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { resolveServerSupabase } from "@/lib/supabase/resolve-client";
+import {
+  AuthError,
+  authErrorToResponse,
+  requirePermission,
+} from "@/lib/auth/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,30 +20,30 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(request: NextRequest) {
-  const json = await request.json().catch(() => null);
-  const parsed = handoffSchema.safeParse(json);
+  try {
+    const { supabase } = await requirePermission("ai:consult");
+    const json = await request.json().catch(() => null);
+    const parsed = handoffSchema.safeParse(json);
 
-  if (!parsed.success) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: { code: "VALIDATION_ERROR", message: "Yêu cầu chuyển tiếp không hợp lệ." },
-      },
-      { status: 400 }
-    );
-  }
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: { code: "VALIDATION_ERROR", message: "Yêu cầu chuyển tiếp không hợp lệ." },
+        },
+        { status: 400 }
+      );
+    }
 
-  const { candidate_id, action, staff_name, reason } = parsed.data;
-  const labelMap = {
-    handoff: `Đã chuyển hội thoại cho nhân viên phụ trách${reason ? `: ${reason}` : ""}`,
-    takeover: `${staff_name} đã tiếp quản hội thoại (AI tạm dừng trả lời tự động)`,
-    resume_ai: `${staff_name} đã bàn giao lại hội thoại cho Communication AI`,
-  };
+    const { candidate_id, action, staff_name, reason } = parsed.data;
+    const labelMap = {
+      handoff: `Đã chuyển hội thoại cho nhân viên phụ trách${reason ? `: ${reason}` : ""}`,
+      takeover: `${staff_name} đã tiếp quản hội thoại (AI tạm dừng trả lời tự động)`,
+      resume_ai: `${staff_name} đã bàn giao lại hội thoại cho Communication AI`,
+    };
 
-  let saved = false;
-  if (UUID_REGEX.test(candidate_id)) {
-    try {
-      const { supabase } = await resolveServerSupabase();
+    let saved = false;
+    if (UUID_REGEX.test(candidate_id)) {
       const { error } = await supabase.from("conversations").insert({
         candidate_id,
         channel: "internal",
@@ -59,18 +63,24 @@ export async function POST(request: NextRequest) {
           payload: { event: action, staff_name },
         });
       }
-    } catch {
-      saved = false;
     }
-  }
 
-  return NextResponse.json(
-    {
-      ok: true,
-      action,
-      systemMessage: labelMap[action],
-      persistence: { saved },
-    },
-    { status: 200 }
-  );
+    return NextResponse.json(
+      {
+        ok: true,
+        action,
+        systemMessage: labelMap[action],
+        persistence: { saved },
+      },
+      { status: 200 }
+    );
+  } catch (error) {
+    if (error instanceof AuthError) {
+      return authErrorToResponse(error);
+    }
+    return NextResponse.json(
+      { ok: false, error: { code: "UNKNOWN_ERROR", message: "Lỗi xử lý chuyển tiếp hội thoại." } },
+      { status: 500 }
+    );
+  }
 }

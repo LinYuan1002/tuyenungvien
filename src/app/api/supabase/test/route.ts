@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { requirePermission } from "@/lib/auth/session";
 import { classifyPostgrestError } from "@/lib/supabase/errors";
 import { handleSupabaseRouteError } from "@/modules/candidates/service";
 
@@ -10,8 +10,8 @@ export async function GET() {
   const startedAt = Date.now();
 
   try {
-    const admin = createSupabaseAdminClient();
-    const { count, error } = await admin
+    const { supabase, role } = await requirePermission("system:diagnostics");
+    const { count, error } = await supabase
       .from("candidates")
       .select("id", { count: "exact" })
       .limit(1);
@@ -25,6 +25,8 @@ export async function GET() {
         ok: true,
         connected: true,
         schemaReady: true,
+        authMode: "user_rls",
+        role,
         candidatesCount: count ?? 0,
         latencyMs: Date.now() - startedAt,
       },
