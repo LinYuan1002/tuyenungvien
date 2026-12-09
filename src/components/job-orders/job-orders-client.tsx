@@ -1,7 +1,16 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Plus, Pencil, Search, X, MapPin, Calendar, Users } from "lucide-react";
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Search,
+  X,
+  MapPin,
+  Calendar,
+  Users,
+} from "lucide-react";
 import type { JobOrderRow } from "@/lib/dashboard/queries";
 import {
   GENDER_REQUIREMENTS,
@@ -63,6 +72,19 @@ function formatLanguageRequirement(job: JobOrderRow): string {
   return job.required_jlpt;
 }
 
+function getReqString(
+  job: JobOrderRow,
+  key: "sub_sector" | "order_type" | "target_nationality" | "issue_date"
+): string | null {
+  const val = job.requirements_json?.[key];
+  return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
+}
+
+function getFilledCount(job: JobOrderRow): number | null {
+  const val = job.requirements_json?.filled_count;
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
 interface FormState {
   order_code: string;
   rso_name: string;
@@ -110,6 +132,8 @@ export function JobOrdersClient({
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingJob, setEditingJob] = useState<JobOrderRow | null>(null);
+  const [deletingJob, setDeletingJob] = useState<JobOrderRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -172,6 +196,33 @@ export function JobOrdersClient({
     setIsModalOpen(false);
     setEditingJob(null);
     setFormError(null);
+  }
+
+  async function handleConfirmDelete() {
+    if (!deletingJob) return;
+    setDeleting(true);
+    try {
+      const res = await fetch(`/api/job-orders/${deletingJob.id}`, {
+        method: "DELETE",
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: { message?: string };
+      };
+      if (!res.ok || !json.ok) {
+        setToastMessage(
+          json.error?.message ?? "Không thể xóa đơn tuyển dụng. Vui lòng thử lại."
+        );
+        return;
+      }
+      setJobOrders((prev) => prev.filter((item) => item.id !== deletingJob.id));
+      setToastMessage(`Đã xóa đơn tuyển ${deletingJob.order_code}.`);
+      setDeletingJob(null);
+    } catch {
+      setToastMessage("Lỗi kết nối khi xóa đơn tuyển dụng.");
+    } finally {
+      setDeleting(false);
+    }
   }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -348,21 +399,46 @@ export function JobOrdersClient({
               <tbody className="divide-y divide-slate-100 bg-white">
                 {filteredJobOrders.map((job) => {
                   const gender = getPreferredGender(job);
+                  const subSector = getReqString(job, "sub_sector");
+                  const orderType = getReqString(job, "order_type");
+                  const targetNationality = getReqString(job, "target_nationality");
+                  const issueDate = getReqString(job, "issue_date");
+                  const filledCount = getFilledCount(job);
                   return (
                     <tr key={job.id} className="hover:bg-slate-50/80">
                       <td className="px-5 py-3.5 font-mono text-[11px] text-slate-500">
-                        {job.order_code}
+                        <div>{job.order_code}</div>
+                        {issueDate && (
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            {issueDate}
+                          </div>
+                        )}
                       </td>
                       <td className="px-5 py-3.5">
                         <p className="font-semibold text-slate-900">
-                          {SECTOR_LABEL_MAP.get(job.tokutei_sector) ??
+                          {subSector ??
+                            SECTOR_LABEL_MAP.get(job.tokutei_sector) ??
                             job.tokutei_sector}
                         </p>
-                        {job.rso_name && (
-                          <p className="mt-0.5 text-[11px] text-slate-500">
-                            RSO: {job.rso_name}
-                          </p>
-                        )}
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                          {subSector && (
+                            <span>
+                              {SECTOR_LABEL_MAP.get(job.tokutei_sector) ??
+                                job.tokutei_sector}
+                            </span>
+                          )}
+                          {orderType && (
+                            <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                              {orderType}
+                            </span>
+                          )}
+                          {targetNationality && (
+                            <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
+                              {targetNationality}
+                            </span>
+                          )}
+                          {job.rso_name && <span>RSO: {job.rso_name}</span>}
+                        </div>
                       </td>
                       <td className="px-5 py-3.5 text-slate-600">
                         <span className="inline-flex items-center gap-1">
@@ -381,6 +457,11 @@ export function JobOrdersClient({
                       <td className="px-5 py-3.5 text-slate-700">
                         <div>
                           {formatLanguageRequirement(job)} · {job.headcount} người
+                          {filledCount !== null && (
+                            <span className="ml-1.5 text-[11px] font-medium text-teal-700">
+                              (Đạt {filledCount}/{job.headcount})
+                            </span>
+                          )}
                         </div>
                         {job.deadline_at && (
                           <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
@@ -399,14 +480,24 @@ export function JobOrdersClient({
                       </td>
                       {canManage && (
                         <td className="px-5 py-3.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(job)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100"
-                          >
-                            <Pencil className="h-3 w-3" />
-                            Sửa
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(job)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Sửa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingJob(job)}
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2.5 py-1 text-[11px] font-medium text-rose-700 transition hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Xóa
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -738,6 +829,50 @@ export function JobOrdersClient({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deletingJob && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-job-order-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+            <h2
+              id="delete-job-order-title"
+              className="text-base font-semibold text-slate-900"
+            >
+              Xác nhận xóa đơn tuyển dụng
+            </h2>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              Bạn có chắc chắn muốn xóa đơn{" "}
+              <span className="font-mono font-semibold text-slate-900">
+                {deletingJob.order_code}
+              </span>{" "}
+              ({deletingJob.title})? Hành động này không thể hoàn tác.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeletingJob(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deleting ? "Đang xóa..." : "Xóa đơn hàng"}
+              </button>
+            </div>
           </div>
         </div>
       )}
