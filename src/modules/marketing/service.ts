@@ -1,9 +1,14 @@
 import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   classifyGeminiError,
   getGeminiClient,
   getGeminiModel,
 } from "@/lib/ai/gemini";
+import {
+  resolveUserAiProvider,
+  runCustomProviderText,
+} from "@/modules/ai-providers/client";
 import {
   buildMarketingContentSystemPrompt,
   buildMarketingContentUserPrompt,
@@ -60,16 +65,87 @@ function stripJsonFences(raw: string): string {
 }
 
 export async function generateMarketingContent(
-  req: MarketingContentRequest
+  req: MarketingContentRequest,
+  userContext?: { supabase: SupabaseClient; userId: string }
 ): Promise<GeneratedMarketingContent> {
+  const systemInstruction = buildMarketingContentSystemPrompt();
+  const userPrompt = buildMarketingContentUserPrompt(req);
+
+  // If the logged-in user configured a custom default AI provider (Gemini or OpenRouter), honor it first!
+  if (userContext) {
+    const resolved = await resolveUserAiProvider(
+      userContext.supabase,
+      userContext.userId
+    );
+    if (resolved && resolved.source === "user_custom") {
+      const customRes = await runCustomProviderText({
+        provider: resolved.provider,
+        apiKey: resolved.apiKey,
+        modelName: resolved.modelName,
+        systemInstruction,
+        input: userPrompt,
+      });
+      const cleaned = stripJsonFences(customRes.text);
+      const parsed = JSON.parse(cleaned) as Partial<GeneratedMarketingContent>;
+      return {
+        headline:
+          typeof parsed.headline === "string" && parsed.headline.trim()
+            ? parsed.headline.trim()
+            : "Cơ hội việc làm tại Nhật Bản",
+        caption:
+          typeof parsed.caption === "string" && parsed.caption.trim()
+            ? parsed.caption.trim()
+            : customRes.text,
+        hashtags: Array.isArray(parsed.hashtags)
+          ? parsed.hashtags
+              .filter(
+                (h): h is string => typeof h === "string" && h.trim().length > 0
+              )
+              .map((h) => (h.startsWith("#") ? h.trim() : `#${h.trim()}`))
+          : ["#TokuteiGinou", "#KerjaDiJepang", "#RecruitmentOS"],
+        callToAction:
+          typeof parsed.callToAction === "string" && parsed.callToAction.trim()
+            ? parsed.callToAction.trim()
+            : "Nhắn tin ngay để được tư vấn miễn phí!",
+        vietnameseSummary:
+          typeof parsed.vietnameseSummary === "string" &&
+          parsed.vietnameseSummary.trim()
+            ? parsed.vietnameseSummary.trim()
+            : "Nội dung tuyển dụng chuẩn hóa theo đơn hàng.",
+        imagePrompt:
+          typeof parsed.imagePrompt === "string" && parsed.imagePrompt.trim()
+            ? parsed.imagePrompt.trim()
+            : "Clean modern recruitment visual in Japan, bright natural daylight, smiling skilled workers in modern Japanese workplace, high resolution photography, no text overlay",
+        videoPrompt:
+          typeof parsed.videoPrompt === "string" && parsed.videoPrompt.trim()
+            ? parsed.videoPrompt.trim()
+            : "Cinematic vertical 9:16 recruitment video in Japan, smooth camera motion showing modern workplace and clean Japanese cityscape in bright morning sunlight",
+        storyboard: Array.isArray(parsed.storyboard)
+          ? parsed.storyboard
+              .filter(
+                (s): s is { second: string; visual: string; voiceover: string } =>
+                  Boolean(
+                    s &&
+                      typeof s.second === "string" &&
+                      typeof s.visual === "string"
+                  )
+              )
+              .map((s) => ({
+                second: s.second,
+                visual: s.visual,
+                voiceover: typeof s.voiceover === "string" ? s.voiceover : "",
+              }))
+          : [],
+        model: `${resolved.provider}:${customRes.model}`,
+      };
+    }
+  }
+
   const client = getGeminiClient();
   const primaryModel = getGeminiModel();
   const candidates = Array.from(
     new Set([primaryModel, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
   );
-
-  const systemInstruction = buildMarketingContentSystemPrompt();
-  const userPrompt = buildMarketingContentUserPrompt(req);
 
   let usedModel = primaryModel;
   let lastError: unknown = null;

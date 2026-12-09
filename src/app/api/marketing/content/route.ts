@@ -107,14 +107,17 @@ export async function POST(request: NextRequest) {
       };
     }
 
-    const result = await generateMarketingContent({
-      jobOrder: jobOrderContext,
-      customTopic: input.customTopic,
-      language: input.language,
-      platform: input.platform,
-      tone: input.tone,
-      extraNotes: input.extraNotes,
-    });
+    const result = await generateMarketingContent(
+      {
+        jobOrder: jobOrderContext,
+        customTopic: input.customTopic,
+        language: input.language,
+        platform: input.platform,
+        tone: input.tone,
+        extraNotes: input.extraNotes,
+      },
+      { supabase: ctx.supabase, userId: ctx.user.id }
+    );
 
     return NextResponse.json({ ok: true, data: result });
   } catch (error) {
