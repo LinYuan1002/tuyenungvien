@@ -1,0 +1,132 @@
+export type MarketingLanguage = "id" | "vi" | "ja";
+export type MarketingPlatform = "facebook" | "instagram" | "tiktok";
+export type MarketingTone = "friendly" | "urgent" | "professional";
+
+export interface MarketingJobContext {
+  order_code: string;
+  title: string;
+  tokutei_sector: string;
+  sub_sector?: string | null;
+  prefecture: string;
+  city?: string | null;
+  required_jlpt: string;
+  accept_jft_basic?: boolean;
+  preferred_gender?: "any" | "male" | "female";
+  headcount: number;
+  base_salary_jpy?: number | null;
+  housing_support?: boolean;
+  order_type?: string | null;
+  target_nationality?: string | null;
+  deadline_at?: string | null;
+}
+
+export interface MarketingContentRequest {
+  jobOrder?: MarketingJobContext | null;
+  customTopic?: string | null;
+  language: MarketingLanguage;
+  platform: MarketingPlatform;
+  tone: MarketingTone;
+  extraNotes?: string | null;
+}
+
+const LANGUAGE_LABELS: Record<MarketingLanguage, string> = {
+  id: "Bahasa Indonesia (tự nhiên, gần gũi với ứng viên Indonesia muốn đi làm tại Nhật Bản)",
+  vi: "Tiếng Việt (rõ ràng, chuyên nghiệp, dễ đọc cho ứng viên Việt Nam)",
+  ja: "日本語 (自然で丁寧な求人広報トーン)",
+};
+
+const PLATFORM_GUIDELINES: Record<MarketingPlatform, string> = {
+  facebook:
+    "Facebook Page post: mở đầu thu hút (hook), bullet ngắn gọn dễ đọc về ngành/tỉnh/số lượng/yêu cầu tiếng Nhật, CTA rõ ràng nhắn tin inbox để được tư vấn miễn phí.",
+  instagram:
+    "Instagram Feed/Reels caption: ngắn gọn, giàu nhịp điệu, chia đoạn thoáng mắt, CTA nhắn DM hoặc click link bio, kèm 8-12 hashtags phù hợp.",
+  tiktok:
+    "TikTok / Reels short video caption + kịch bản 3-4 cảnh (8-10 giây) thu hút trong 2 giây đầu, CTA bình luận hoặc nhắn tin tư vấn.",
+};
+
+const TONE_LABELS: Record<MarketingTone, string> = {
+  friendly: "Thân thiện, chân thành, tạo niềm tin cao",
+  urgent: "Tuyển gấp, nổi bật cơ hội, thúc đẩy ứng viên đăng ký sớm nhưng vẫn lịch sự và trung thực",
+  professional: "Chuyên nghiệp, chuẩn mực doanh nghiệp Nhật Bản",
+};
+
+function formatGenderText(gender?: "any" | "male" | "female"): string {
+  if (gender === "male") return "Nam (Pria / 男性)";
+  if (gender === "female") return "Nữ (Wanita / 女性)";
+  return "Nam & Nữ (Pria & Wanita / 男女不問)";
+}
+
+export function buildMarketingContentSystemPrompt(): string {
+  return [
+    "Bạn là Giám đốc Marketing của hệ thống Recruitment OS chuyên tuyển dụng nhân lực Tokutei Ginou (特定技能) và Kỹ sư làm việc tại Nhật Bản.",
+    "QUY TẮC TUÂN THỦ BẮT BUỘC (KHÔNG ĐƯỢC VI PHẠM):",
+    "1. KHÔNG BAO GIỜ cam kết đậu visa 100%, đậu phỏng vấn 100%, hay đảm bảo hợp đồng chắc chắn.",
+    "2. KHÔNG BAO GIỜ tự bịa mức lương, tiền thưởng, phí dịch vụ hoặc phúc lợi nếu dữ liệu đầu vào không cung cấp. Nếu không có mức lương, ghi rõ 'Liên hệ tư vấn để nhận chi tiết mức lương theo đúng thông báo doanh nghiệp' (hoặc tương đương bằng ngôn ngữ mục tiêu).",
+    "3. Giữ nguyên chính xác mã đơn hàng, tên tỉnh Nhật Bản, số lượng tuyển, giới tính và trình độ JLPT/JFT-Basic từ dữ liệu đầu vào.",
+    "4. Trả về DUY NHẤT một JSON hợp lệ (không bọc markdown ```json), gồm đúng các trường:",
+    '   - "headline": string (tiêu đề ngắn thu hút)',
+    '   - "caption": string (nội dung bài đăng hoàn chỉnh bằng ngôn ngữ mục tiêu, có xuống dòng rõ ràng)',
+    '   - "hashtags": string[] (6-10 hashtag không chứa khoảng trắng, bắt đầu bằng #)',
+    '   - "callToAction": string (câu kêu gọi hành động nhắn tin tư vấn)',
+    '   - "vietnameseSummary": string (bản dịch / tóm tắt nội dung bài đăng bằng Tiếng Việt để quản trị viên kiểm duyệt trước khi đăng)',
+    '   - "imagePrompt": string (prompt tiếng Anh chi tiết để tạo ảnh poster/banner tuyển dụng hiện đại, sạch sẽ, ánh sáng tự nhiên tại Nhật Bản — KHÔNG chứa chữ nhỏ khó đọc, KHÔNG chứa watermark)',
+    '   - "videoPrompt": string (prompt tiếng Anh chi tiết cho video ngắn 8-10 giây phong cách quảng cáo tuyển dụng chuyên nghiệp tại Nhật Bản, chuyển động camera mượt mà, ánh sáng chân thực)',
+    '   - "storyboard": Array<{ "second": string, "visual": string, "voiceover": string }> (3-4 phân cảnh ngắn cho video Reels/TikTok)',
+  ].join("\n");
+}
+
+export function buildMarketingContentUserPrompt(
+  req: MarketingContentRequest
+): string {
+  const lines: string[] = [
+    `Ngôn ngữ bài đăng mục tiêu: ${LANGUAGE_LABELS[req.language]}`,
+    `Nền tảng đăng bài: ${PLATFORM_GUIDELINES[req.platform]}`,
+    `Giọng điệu: ${TONE_LABELS[req.tone]}`,
+  ];
+
+  if (req.jobOrder) {
+    const j = req.jobOrder;
+    const langReq =
+      j.required_jlpt === "JFT-Basic"
+        ? "JFT-Basic"
+        : j.accept_jft_basic
+          ? `${j.required_jlpt} hoặc JFT-Basic`
+          : j.required_jlpt;
+
+    lines.push(
+      "",
+      "THÔNG TIN ĐƠN HÀNG TUYỂN DỤNG (DỮ LIỆU CHÍNH XÁC TỪ HỆ THỐNG):",
+      `- Mã đơn hàng: ${j.order_code}`,
+      `- Ngành nghề: ${j.sub_sector || j.title} (${j.tokutei_sector})`,
+      `- Khu vực làm việc: ${j.prefecture}${j.city ? `, ${j.city}` : ""}, Nhật Bản`,
+      `- Số lượng tuyển: ${j.headcount} người`,
+      `- Giới tính: ${formatGenderText(j.preferred_gender)}`,
+      `- Yêu cầu tiếng Nhật: ${langReq}`,
+      `- Mức lương cơ bản: ${j.base_salary_jpy ? `¥${j.base_salary_jpy.toLocaleString("en-US")}/tháng` : "Không công khai trong dữ liệu — KHÔNG tự bịa số tiền"}`,
+      `- Hỗ trợ nhà ở: ${j.housing_support ? "Có hỗ trợ nhà ở / ký túc xá" : "Theo thỏa thuận doanh nghiệp"}`
+    );
+
+    if (j.order_type) {
+      lines.push(`- Phân loại đơn: ${j.order_type}`);
+    }
+    if (j.target_nationality) {
+      lines.push(`- Đối tượng ứng viên ưu tiên: ${j.target_nationality}`);
+    }
+    if (j.deadline_at) {
+      lines.push(`- Hạn nộp hồ sơ: ${j.deadline_at}`);
+    }
+  } else if (req.customTopic) {
+    lines.push("", `CHỦ ĐỀ BÀI ĐĂNG TỰ DO: ${req.customTopic}`);
+  }
+
+  if (req.extraNotes?.trim()) {
+    lines.push("", `Ghi chú bổ sung từ nhân sự Marketing: ${req.extraNotes.trim()}`);
+  }
+
+  lines.push(
+    "",
+    "Hãy trả về duy nhất JSON theo đúng cấu trúc đã yêu cầu."
+  );
+
+  return lines.join("\n");
+}
