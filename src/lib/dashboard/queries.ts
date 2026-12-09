@@ -61,6 +61,7 @@ export interface JobOrderRow {
   base_salary_jpy: number | null;
   housing_support: boolean;
   status: string;
+  requirements_json: Record<string, unknown> | null;
   deadline_at: string | null;
   created_at: string;
 }
@@ -250,7 +251,7 @@ export async function fetchJobOrders(): Promise<QueryState<JobOrderRow[]>> {
     const { data, error } = await admin
       .from("job_orders")
       .select(
-        "id, order_code, title, company_name, rso_name, tokutei_sector, prefecture, city, required_jlpt, headcount, base_salary_jpy, housing_support, status, deadline_at, created_at"
+        "id, order_code, title, company_name, rso_name, tokutei_sector, prefecture, city, required_jlpt, headcount, base_salary_jpy, housing_support, status, requirements_json, deadline_at, created_at"
       )
       .order("created_at", { ascending: false })
       .limit(100);

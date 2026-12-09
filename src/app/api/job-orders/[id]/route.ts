@@ -1,12 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { AuthError, authErrorToResponse, requireRole } from "@/lib/auth/session";
-import { JLPT_LEVELS } from "@/lib/utils/tokutei";
+import { JLPT_LEVELS, TOKUTEI_SECTORS } from "@/lib/utils/tokutei";
 
 export const runtime = "nodejs";
 
 const JOB_ORDER_STATUSES = ["draft", "open", "paused", "filled", "closed"] as const;
+const GENDER_OPTIONS = ["any", "male", "female"] as const;
 const uuidSchema = z.string().uuid("ID đơn tuyển dụng không hợp lệ.");
+
+const SECTOR_NAME_MAP = new Map(
+  TOKUTEI_SECTORS.map((s) => [s.code, s.nameVi])
+);
+
+const JOB_ORDER_SELECT =
+  "id, order_code, title, company_name, rso_name, tokutei_sector, prefecture, city, required_jlpt, headcount, base_salary_jpy, housing_support, status, requirements_json, deadline_at, created_at";
 
 const updateJobOrderSchema = z.object({
   order_code: z
@@ -16,8 +24,8 @@ const updateJobOrderSchema = z.object({
     .max(50)
     .transform((v) => v.toUpperCase())
     .optional(),
-  title: z.string().trim().min(2).max(200).optional(),
-  company_name: z.string().trim().min(2).max(200).optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+  company_name: z.string().trim().min(1).max(200).optional(),
   rso_name: z
     .string()
     .trim()
@@ -35,6 +43,7 @@ const updateJobOrderSchema = z.object({
     .transform((v) => (v && v.length > 0 ? v : null))
     .optional(),
   required_jlpt: z.enum(JLPT_LEVELS).optional(),
+  preferred_gender: z.enum(GENDER_OPTIONS).optional(),
   headcount: z.coerce.number().int().min(1).max(9999).optional(),
   base_salary_jpy: z
     .union([z.coerce.number().int().positive("Lương cơ bản phải lớn hơn 0."), z.literal(""), z.null()])
@@ -85,9 +94,39 @@ export async function PATCH(
       );
     }
 
-    const updates = Object.fromEntries(
-      Object.entries(parsed.data).filter(([, value]) => value !== undefined)
+    const { preferred_gender, ...rest } = parsed.data;
+    const updates: Record<string, unknown> = Object.fromEntries(
+      Object.entries(rest).filter(([, value]) => value !== undefined)
     );
+
+    if (preferred_gender !== undefined || (rest.tokutei_sector && !rest.title) || (rest.prefecture && !rest.title)) {
+      const { data: existing } = await ctx.supabase
+        .from("job_orders")
+        .select("tokutei_sector, prefecture, requirements_json")
+        .eq("id", idCheck.data)
+        .maybeSingle();
+
+      if (preferred_gender !== undefined) {
+        const currentReq =
+          existing?.requirements_json && typeof existing.requirements_json === "object"
+            ? (existing.requirements_json as Record<string, unknown>)
+            : {};
+        updates.requirements_json = {
+          ...currentReq,
+          preferred_gender,
+        };
+      }
+
+      if ((rest.tokutei_sector || rest.prefecture) && !rest.title) {
+        const nextSector = rest.tokutei_sector ?? (existing?.tokutei_sector as string | undefined) ?? "";
+        const nextPrefecture = rest.prefecture ?? (existing?.prefecture as string | undefined) ?? "";
+        const sectorLabel = SECTOR_NAME_MAP.get(nextSector) ?? nextSector;
+        if (sectorLabel && nextPrefecture) {
+          updates.title = `${sectorLabel} — ${nextPrefecture}`;
+        }
+      }
+    }
+
     if (Object.keys(updates).length === 0) {
       return NextResponse.json(
         { ok: false, error: { code: "EMPTY_UPDATE", message: "Không có trường dữ liệu nào cần cập nhật." } },
@@ -99,9 +138,7 @@ export async function PATCH(
       .from("job_orders")
       .update(updates)
       .eq("id", idCheck.data)
-      .select(
-        "id, order_code, title, company_name, rso_name, tokutei_sector, prefecture, city, required_jlpt, headcount, base_salary_jpy, housing_support, status, deadline_at, created_at"
-      )
+      .select(JOB_ORDER_SELECT)
       .single();
 
     if (error) {

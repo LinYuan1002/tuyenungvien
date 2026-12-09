@@ -41,3 +41,77 @@ export const PIPELINE_STAGES = [
 ] as const;
 
 export type PipelineStageKey = (typeof PIPELINE_STAGES)[number]["key"];
+
+export const GENDER_REQUIREMENTS = [
+  { value: "any", labelVi: "Nam / Nữ (Cả 2)" },
+  { value: "male", labelVi: "Nam" },
+  { value: "female", labelVi: "Nữ" },
+] as const;
+
+export type GenderRequirement = (typeof GENDER_REQUIREMENTS)[number]["value"];
+
+export interface JapanPrefecture {
+  name: string;
+  nameJa: string;
+  region: string;
+}
+
+/**
+ * All 47 prefectures of Japan in standard JIS X 0401 order (01 Hokkaido -> 47 Okinawa).
+ */
+export const JAPAN_PREFECTURES: readonly JapanPrefecture[] = [
+  // Hokkaido & Tohoku (7)
+  { name: "Hokkaido", nameJa: "北海道", region: "Hokkaido & Tohoku" },
+  { name: "Aomori", nameJa: "青森県", region: "Hokkaido & Tohoku" },
+  { name: "Iwate", nameJa: "岩手県", region: "Hokkaido & Tohoku" },
+  { name: "Miyagi", nameJa: "宮城県", region: "Hokkaido & Tohoku" },
+  { name: "Akita", nameJa: "秋田県", region: "Hokkaido & Tohoku" },
+  { name: "Yamagata", nameJa: "山形県", region: "Hokkaido & Tohoku" },
+  { name: "Fukushima", nameJa: "福島県", region: "Hokkaido & Tohoku" },
+  // Kanto (7)
+  { name: "Ibaraki", nameJa: "茨城県", region: "Kanto" },
+  { name: "Tochigi", nameJa: "栃木県", region: "Kanto" },
+  { name: "Gunma", nameJa: "群馬県", region: "Kanto" },
+  { name: "Saitama", nameJa: "埼玉県", region: "Kanto" },
+  { name: "Chiba", nameJa: "千葉県", region: "Kanto" },
+  { name: "Tokyo", nameJa: "東京都", region: "Kanto" },
+  { name: "Kanagawa", nameJa: "神奈川県", region: "Kanto" },
+  // Chubu (9)
+  { name: "Niigata", nameJa: "新潟県", region: "Chubu" },
+  { name: "Toyama", nameJa: "富山県", region: "Chubu" },
+  { name: "Ishikawa", nameJa: "石川県", region: "Chubu" },
+  { name: "Fukui", nameJa: "福井県", region: "Chubu" },
+  { name: "Yamanashi", nameJa: "山梨県", region: "Chubu" },
+  { name: "Nagano", nameJa: "長野県", region: "Chubu" },
+  { name: "Gifu", nameJa: "岐阜県", region: "Chubu" },
+  { name: "Shizuoka", nameJa: "静岡県", region: "Chubu" },
+  { name: "Aichi", nameJa: "愛知県", region: "Chubu" },
+  // Kansai (7)
+  { name: "Mie", nameJa: "三重県", region: "Kansai" },
+  { name: "Shiga", nameJa: "滋賀県", region: "Kansai" },
+  { name: "Kyoto", nameJa: "京都府", region: "Kansai" },
+  { name: "Osaka", nameJa: "大阪府", region: "Kansai" },
+  { name: "Hyogo", nameJa: "兵庫県", region: "Kansai" },
+  { name: "Nara", nameJa: "奈良県", region: "Kansai" },
+  { name: "Wakayama", nameJa: "和歌山県", region: "Kansai" },
+  // Chugoku (5)
+  { name: "Tottori", nameJa: "鳥取県", region: "Chugoku" },
+  { name: "Shimane", nameJa: "島根県", region: "Chugoku" },
+  { name: "Okayama", nameJa: "岡山県", region: "Chugoku" },
+  { name: "Hiroshima", nameJa: "広島県", region: "Chugoku" },
+  { name: "Yamaguchi", nameJa: "山口県", region: "Chugoku" },
+  // Shikoku (4)
+  { name: "Tokushima", nameJa: "徳島県", region: "Shikoku" },
+  { name: "Kagawa", nameJa: "香川県", region: "Shikoku" },
+  { name: "Ehime", nameJa: "愛媛県", region: "Shikoku" },
+  { name: "Kochi", nameJa: "高知県", region: "Shikoku" },
+  // Kyushu & Okinawa (8)
+  { name: "Fukuoka", nameJa: "福岡県", region: "Kyushu & Okinawa" },
+  { name: "Saga", nameJa: "佐賀県", region: "Kyushu & Okinawa" },
+  { name: "Nagasaki", nameJa: "長崎県", region: "Kyushu & Okinawa" },
+  { name: "Kumamoto", nameJa: "熊本県", region: "Kyushu & Okinawa" },
+  { name: "Oita", nameJa: "大分県", region: "Kyushu & Okinawa" },
+  { name: "Miyazaki", nameJa: "宮崎県", region: "Kyushu & Okinawa" },
+  { name: "Kagoshima", nameJa: "鹿児島県", region: "Kyushu & Okinawa" },
+  { name: "Okinawa", nameJa: "沖縄県", region: "Kyushu & Okinawa" },
+] as const;

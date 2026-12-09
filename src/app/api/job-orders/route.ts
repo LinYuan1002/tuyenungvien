@@ -6,11 +6,19 @@ import {
   requirePermission,
   requireRole,
 } from "@/lib/auth/session";
-import { JLPT_LEVELS } from "@/lib/utils/tokutei";
+import { JLPT_LEVELS, TOKUTEI_SECTORS } from "@/lib/utils/tokutei";
 
 export const runtime = "nodejs";
 
 const JOB_ORDER_STATUSES = ["draft", "open", "paused", "filled", "closed"] as const;
+const GENDER_OPTIONS = ["any", "male", "female"] as const;
+
+const SECTOR_NAME_MAP = new Map(
+  TOKUTEI_SECTORS.map((s) => [s.code, s.nameVi])
+);
+
+const JOB_ORDER_SELECT =
+  "id, order_code, title, company_name, rso_name, tokutei_sector, prefecture, city, required_jlpt, headcount, base_salary_jpy, housing_support, status, requirements_json, deadline_at, created_at";
 
 const createJobOrderSchema = z.object({
   order_code: z
@@ -22,13 +30,15 @@ const createJobOrderSchema = z.object({
   title: z
     .string()
     .trim()
-    .min(2, "Tên vị trí cần ít nhất 2 ký tự.")
-    .max(200, "Tên vị trí tối đa 200 ký tự."),
+    .max(200, "Tên vị trí tối đa 200 ký tự.")
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
   company_name: z
     .string()
     .trim()
-    .min(2, "Tên doanh nghiệp cần ít nhất 2 ký tự.")
-    .max(200, "Tên doanh nghiệp tối đa 200 ký tự."),
+    .max(200, "Tên doanh nghiệp tối đa 200 ký tự.")
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
   rso_name: z
     .string()
     .trim()
@@ -44,7 +54,7 @@ const createJobOrderSchema = z.object({
   prefecture: z
     .string()
     .trim()
-    .min(1, "Vui lòng nhập tỉnh/khu vực làm việc.")
+    .min(1, "Vui lòng chọn tỉnh làm việc.")
     .max(100),
   city: z
     .string()
@@ -54,6 +64,7 @@ const createJobOrderSchema = z.object({
     .nullable()
     .transform((v) => (v && v.length > 0 ? v : null)),
   required_jlpt: z.enum(JLPT_LEVELS).default("N4"),
+  preferred_gender: z.enum(GENDER_OPTIONS).default("any"),
   headcount: z.coerce
     .number()
     .int("Số lượng tuyển phải là số nguyên.")
@@ -91,9 +102,7 @@ export async function GET() {
     const ctx = await requirePermission("dashboard:view");
     const { data, error } = await ctx.supabase
       .from("job_orders")
-      .select(
-        "id, order_code, title, company_name, rso_name, tokutei_sector, prefecture, city, required_jlpt, headcount, base_salary_jpy, housing_support, status, deadline_at, created_at"
-      )
+      .select(JOB_ORDER_SELECT)
       .order("created_at", { ascending: false })
       .limit(100);
 
@@ -149,13 +158,16 @@ export async function POST(request: NextRequest) {
 
     const input = parsed.data;
     const orderCode = input.order_code ?? generateOrderCode();
+    const sectorLabel = SECTOR_NAME_MAP.get(input.tokutei_sector) ?? input.tokutei_sector;
+    const derivedTitle = input.title ?? `${sectorLabel} — ${input.prefecture}`;
+    const derivedCompany = input.company_name ?? input.rso_name ?? "—";
 
     const { data, error } = await ctx.supabase
       .from("job_orders")
       .insert({
         order_code: orderCode,
-        title: input.title,
-        company_name: input.company_name,
+        title: derivedTitle,
+        company_name: derivedCompany,
         rso_name: input.rso_name,
         tokutei_sector: input.tokutei_sector,
         prefecture: input.prefecture,
@@ -165,12 +177,13 @@ export async function POST(request: NextRequest) {
         base_salary_jpy: input.base_salary_jpy,
         housing_support: input.housing_support,
         status: input.status,
+        requirements_json: {
+          preferred_gender: input.preferred_gender,
+        },
         deadline_at: input.deadline_at,
         owner_id: ctx.user.id,
       })
-      .select(
-        "id, order_code, title, company_name, rso_name, tokutei_sector, prefecture, city, required_jlpt, headcount, base_salary_jpy, housing_support, status, deadline_at, created_at"
-      )
+      .select(JOB_ORDER_SELECT)
       .single();
 
     if (error) {

@@ -1,9 +1,15 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Plus, Pencil, Search, X, Building2, MapPin, Calendar } from "lucide-react";
+import { Plus, Pencil, Search, X, MapPin, Calendar, Users } from "lucide-react";
 import type { JobOrderRow } from "@/lib/dashboard/queries";
-import { JLPT_LEVELS, TOKUTEI_SECTORS } from "@/lib/utils/tokutei";
+import {
+  GENDER_REQUIREMENTS,
+  JAPAN_PREFECTURES,
+  JLPT_LEVELS,
+  TOKUTEI_SECTORS,
+  type GenderRequirement,
+} from "@/lib/utils/tokutei";
 import { EmptyState, StatusBadge } from "@/components/shared/data-states";
 
 const STATUS_OPTIONS = [
@@ -14,36 +20,41 @@ const STATUS_OPTIONS = [
   { value: "closed", label: "Đã đóng (closed)" },
 ] as const;
 
-const JAPAN_PREFECTURES = [
-  "Tokyo",
-  "Osaka",
-  "Aichi",
-  "Kanagawa",
-  "Saitama",
-  "Chiba",
-  "Fukuoka",
-  "Hyogo",
-  "Hokkaido",
-  "Shizuoka",
-  "Hiroshima",
-  "Kyoto",
-  "Ibaraki",
-  "Gunma",
-  "Gifu",
-  "Mie",
-  "Okayama",
-  "Nagano",
-] as const;
+const PREFECTURE_REGIONS = Array.from(
+  new Set(JAPAN_PREFECTURES.map((p) => p.region))
+);
+
+const PREFECTURE_LABEL_MAP = new Map(
+  JAPAN_PREFECTURES.map((p) => [p.name, `${p.name} (${p.nameJa})`])
+);
+
+const GENDER_LABEL_MAP = new Map<string, string>(
+  GENDER_REQUIREMENTS.map((g) => [g.value, g.labelVi])
+);
+
+const SECTOR_LABEL_MAP = new Map(
+  TOKUTEI_SECTORS.map((sector) => [
+    sector.code,
+    `${sector.nameVi} (${sector.nameJa})`,
+  ])
+);
+
+function getPreferredGender(job: JobOrderRow): GenderRequirement {
+  const raw = job.requirements_json?.preferred_gender;
+  if (raw === "male" || raw === "female" || raw === "any") {
+    return raw;
+  }
+  return "any";
+}
 
 interface FormState {
   order_code: string;
-  title: string;
-  company_name: string;
   rso_name: string;
   tokutei_sector: string;
   prefecture: string;
   city: string;
   required_jlpt: string;
+  preferred_gender: GenderRequirement;
   headcount: string;
   base_salary_jpy: string;
   housing_support: boolean;
@@ -53,23 +64,18 @@ interface FormState {
 
 const DEFAULT_FORM: FormState = {
   order_code: "",
-  title: "",
-  company_name: "",
   rso_name: "",
   tokutei_sector: TOKUTEI_SECTORS[0]?.code ?? "kaigo",
   prefecture: "Tokyo",
   city: "",
   required_jlpt: "N4",
+  preferred_gender: "any",
   headcount: "2",
   base_salary_jpy: "200000",
   housing_support: true,
   status: "open",
   deadline_at: "",
 };
-
-const SECTOR_LABEL_MAP = new Map(
-  TOKUTEI_SECTORS.map((sector) => [sector.code, `${sector.nameVi} (${sector.nameJa})`])
-);
 
 interface JobOrdersClientProps {
   initialJobOrders: JobOrderRow[];
@@ -98,12 +104,19 @@ export function JobOrdersClient({
         return false;
       }
       if (!q) return true;
+      const sectorText = (
+        SECTOR_LABEL_MAP.get(job.tokutei_sector) ?? job.tokutei_sector
+      ).toLowerCase();
+      const prefText = (
+        PREFECTURE_LABEL_MAP.get(job.prefecture) ?? job.prefecture
+      ).toLowerCase();
       return (
         job.order_code.toLowerCase().includes(q) ||
         job.title.toLowerCase().includes(q) ||
-        job.company_name.toLowerCase().includes(q) ||
-        job.prefecture.toLowerCase().includes(q) ||
-        job.tokutei_sector.toLowerCase().includes(q)
+        sectorText.includes(q) ||
+        prefText.includes(q) ||
+        (job.city ?? "").toLowerCase().includes(q) ||
+        (job.rso_name ?? "").toLowerCase().includes(q)
       );
     });
   }, [jobOrders, searchQuery, statusFilter]);
@@ -119,13 +132,12 @@ export function JobOrdersClient({
     setEditingJob(job);
     setForm({
       order_code: job.order_code,
-      title: job.title,
-      company_name: job.company_name,
       rso_name: job.rso_name ?? "",
       tokutei_sector: job.tokutei_sector,
       prefecture: job.prefecture,
       city: job.city ?? "",
       required_jlpt: job.required_jlpt,
+      preferred_gender: getPreferredGender(job),
       headcount: String(job.headcount),
       base_salary_jpy: job.base_salary_jpy ? String(job.base_salary_jpy) : "",
       housing_support: job.housing_support,
@@ -151,13 +163,12 @@ export function JobOrdersClient({
     try {
       const payload = {
         order_code: form.order_code.trim() || undefined,
-        title: form.title.trim(),
-        company_name: form.company_name.trim(),
         rso_name: form.rso_name.trim() || null,
         tokutei_sector: form.tokutei_sector,
-        prefecture: form.prefecture.trim(),
+        prefecture: form.prefecture,
         city: form.city.trim() || null,
         required_jlpt: form.required_jlpt,
+        preferred_gender: form.preferred_gender,
         headcount: Number(form.headcount),
         base_salary_jpy: form.base_salary_jpy.trim()
           ? Number(form.base_salary_jpy.trim())
@@ -236,7 +247,7 @@ export function JobOrdersClient({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm mã đơn, vị trí, doanh nghiệp, tỉnh..."
+              placeholder="Tìm mã đơn, ngành nghề, tỉnh..."
               className="w-full rounded-lg border border-slate-200 bg-white py-2 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
             />
           </div>
@@ -304,9 +315,9 @@ export function JobOrdersClient({
               <thead className="bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
                 <tr>
                   <th className="px-5 py-3">Mã đơn</th>
-                  <th className="px-5 py-3">Vị trí &amp; Doanh nghiệp</th>
-                  <th className="px-5 py-3">Ngành</th>
-                  <th className="px-5 py-3">Khu vực</th>
+                  <th className="px-5 py-3">Ngành Tokutei</th>
+                  <th className="px-5 py-3">Tỉnh / Khu vực</th>
+                  <th className="px-5 py-3">Giới tính</th>
                   <th className="px-5 py-3">Yêu cầu</th>
                   <th className="px-5 py-3 text-right">Lương cơ bản (JPY)</th>
                   <th className="px-5 py-3">Trạng thái</th>
@@ -314,63 +325,72 @@ export function JobOrdersClient({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
-                {filteredJobOrders.map((job) => (
-                  <tr key={job.id} className="hover:bg-slate-50/80">
-                    <td className="px-5 py-3.5 font-mono text-[11px] text-slate-500">
-                      {job.order_code}
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <p className="font-semibold text-slate-900">{job.title}</p>
-                      <p className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
-                        <Building2 className="h-3 w-3 shrink-0 text-slate-400" />
-                        <span>{job.company_name}</span>
-                        {job.rso_name ? ` · RSO: ${job.rso_name}` : ""}
-                      </p>
-                    </td>
-                    <td className="px-5 py-3.5 text-slate-600">
-                      {SECTOR_LABEL_MAP.get(job.tokutei_sector) ??
-                        job.tokutei_sector}
-                    </td>
-                    <td className="px-5 py-3.5 text-slate-600">
-                      <span className="inline-flex items-center gap-1">
-                        <MapPin className="h-3 w-3 shrink-0 text-slate-400" />
-                        {job.prefecture}
-                        {job.city ? `, ${job.city}` : ""}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5 text-slate-700">
-                      <div>
-                        {job.required_jlpt} · {job.headcount} người
-                      </div>
-                      {job.deadline_at && (
-                        <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
-                          <Calendar className="h-3 w-3 text-slate-400" />
-                          Hạn: {job.deadline_at}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-5 py-3.5 text-right font-semibold text-slate-900">
-                      {job.base_salary_jpy
-                        ? `¥${job.base_salary_jpy.toLocaleString("en-US")}`
-                        : "—"}
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <StatusBadge value={job.status} />
-                    </td>
-                    {canManage && (
-                      <td className="px-5 py-3.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(job)}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100"
-                        >
-                          <Pencil className="h-3 w-3" />
-                          Sửa
-                        </button>
+                {filteredJobOrders.map((job) => {
+                  const gender = getPreferredGender(job);
+                  return (
+                    <tr key={job.id} className="hover:bg-slate-50/80">
+                      <td className="px-5 py-3.5 font-mono text-[11px] text-slate-500">
+                        {job.order_code}
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td className="px-5 py-3.5">
+                        <p className="font-semibold text-slate-900">
+                          {SECTOR_LABEL_MAP.get(job.tokutei_sector) ??
+                            job.tokutei_sector}
+                        </p>
+                        {job.rso_name && (
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            RSO: {job.rso_name}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-600">
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="h-3 w-3 shrink-0 text-slate-400" />
+                          {PREFECTURE_LABEL_MAP.get(job.prefecture) ??
+                            job.prefecture}
+                          {job.city ? `, ${job.city}` : ""}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-700">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-700">
+                          <Users className="h-3 w-3 text-slate-500" />
+                          {GENDER_LABEL_MAP.get(gender) ?? "Nam / Nữ (Cả 2)"}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-700">
+                        <div>
+                          {job.required_jlpt} · {job.headcount} người
+                        </div>
+                        {job.deadline_at && (
+                          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
+                            <Calendar className="h-3 w-3 text-slate-400" />
+                            Hạn: {job.deadline_at}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-semibold text-slate-900">
+                        {job.base_salary_jpy
+                          ? `¥${job.base_salary_jpy.toLocaleString("en-US")}`
+                          : "—"}
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <StatusBadge value={job.status} />
+                      </td>
+                      {canManage && (
+                        <td className="px-5 py-3.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(job)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Sửa
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -452,53 +472,6 @@ export function JobOrdersClient({
                   </select>
                 </div>
 
-                <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Tên vị trí tuyển dụng <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.title}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, title: e.target.value }))
-                    }
-                    placeholder="VD: Nhân viên chế biến thực phẩm Tokutei 1"
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Doanh nghiệp tiếp nhận <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.company_name}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, company_name: e.target.value }))
-                    }
-                    placeholder="VD: Sakura Foods Co., Ltd."
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Cơ quan hỗ trợ / RSO (tùy chọn)
-                  </label>
-                  <input
-                    type="text"
-                    value={form.rso_name}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, rso_name: e.target.value }))
-                    }
-                    placeholder="VD: Nihon Support RSO"
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
-                  />
-                </div>
-
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
                     Ngành Tokutei <span className="text-rose-500">*</span>
@@ -523,6 +496,81 @@ export function JobOrdersClient({
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Giới tính ứng tuyển <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {GENDER_REQUIREMENTS.map((opt) => {
+                      const active = form.preferred_gender === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              preferred_gender: opt.value,
+                            }))
+                          }
+                          className={`rounded-lg border px-2 py-2 text-xs font-medium transition ${
+                            active
+                              ? "border-teal-600 bg-teal-50 text-teal-800"
+                              : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                          }`}
+                        >
+                          {opt.value === "any" ? "Cả 2" : opt.labelVi}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Tỉnh làm việc (47 tỉnh Nhật Bản){" "}
+                    <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    required
+                    value={form.prefecture}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, prefecture: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
+                  >
+                    {form.prefecture && !PREFECTURE_LABEL_MAP.has(form.prefecture) && (
+                      <option value={form.prefecture}>{form.prefecture}</option>
+                    )}
+                    {PREFECTURE_REGIONS.map((region) => (
+                      <optgroup key={region} label={region}>
+                        {JAPAN_PREFECTURES.filter(
+                          (pref) => pref.region === region
+                        ).map((pref) => (
+                          <option key={pref.name} value={pref.name}>
+                            {pref.name} ({pref.nameJa})
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Thành phố / Quận (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.city}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, city: e.target.value }))
+                    }
+                    placeholder="VD: Nagoya-shi"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
                     Yêu cầu JLPT <span className="text-rose-500">*</span>
                   </label>
                   <select
@@ -541,43 +589,6 @@ export function JobOrdersClient({
                       </option>
                     ))}
                   </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Tỉnh / Khu vực <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    list="japan-prefectures-list"
-                    value={form.prefecture}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, prefecture: e.target.value }))
-                    }
-                    placeholder="VD: Tokyo, Aichi, Osaka..."
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
-                  />
-                  <datalist id="japan-prefectures-list">
-                    {JAPAN_PREFECTURES.map((pref) => (
-                      <option key={pref} value={pref} />
-                    ))}
-                  </datalist>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Thành phố / Quận (tùy chọn)
-                  </label>
-                  <input
-                    type="text"
-                    value={form.city}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, city: e.target.value }))
-                    }
-                    placeholder="VD: Nagoya-shi"
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
-                  />
                 </div>
 
                 <div>
@@ -627,6 +638,21 @@ export function JobOrdersClient({
                     onChange={(e) =>
                       setForm((prev) => ({ ...prev, deadline_at: e.target.value }))
                     }
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Cơ quan hỗ trợ / RSO (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.rso_name}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, rso_name: e.target.value }))
+                    }
+                    placeholder="VD: Nihon Support RSO"
                     className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
                   />
                 </div>
