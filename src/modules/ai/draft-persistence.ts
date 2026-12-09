@@ -61,19 +61,37 @@ export async function persistConsultationDraft(
     throw new Error("Server-side Supabase service role client is not configured.");
   }
 
-  // 2. Determine next version_number if chaining from parentRevisionId
+  // 2. Determine next version_number and parent_revision_id cleanly
+  //    (avoids uq_draft_revisions_trigger_version violation when regenerating AI reply on the same message)
+  let resolvedParentRevisionId: string | null = parentRevisionId ?? null;
   let versionNumber = 1;
-  if (parentRevisionId) {
+
+  if (resolvedParentRevisionId) {
     const { data: parentRow, error: parentErr } = await admin
       .from("ai_draft_revisions")
       .select("id, version_number")
-      .eq("id", parentRevisionId)
+      .eq("id", resolvedParentRevisionId)
       .maybeSingle();
 
     if (parentErr || !parentRow) {
       throw new Error("Parent draft revision not found.");
     }
     versionNumber = Number(parentRow.version_number) + 1;
+  } else if (triggerMessageId) {
+    const { data: latestForTrigger } = await admin
+      .from("ai_draft_revisions")
+      .select("id, version_number")
+      .eq("conversation_id", conversationId)
+      .eq("trigger_message_id", triggerMessageId)
+      .eq("draft_kind", consultation.draftKind)
+      .order("version_number", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (latestForTrigger) {
+      resolvedParentRevisionId = latestForTrigger.id as string;
+      versionNumber = Number(latestForTrigger.version_number) + 1;
+    }
   }
 
   // 3. Record ai_tasks audit trail
@@ -120,7 +138,7 @@ export async function persistConsultationDraft(
       ai_task_id: taskRow.id,
       draft_kind: consultation.draftKind,
       version_number: versionNumber,
-      parent_revision_id: parentRevisionId ?? null,
+      parent_revision_id: resolvedParentRevisionId,
       target_language: consultation.targetLanguage,
       draft_content: consultation.draftReply,
       staff_translation_vi: consultation.staffTranslationVi,
