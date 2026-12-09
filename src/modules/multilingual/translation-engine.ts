@@ -33,9 +33,15 @@ function buildTranslationPrompt(params: {
   contextNote?: string;
 }): string {
   const targetCfg = getLanguageConfig(params.targetLangCode);
-  const glossaryLines = RECRUITMENT_GLOSSARY.map(
-    (g) => `- ${g.term} (VI: ${g.meaningVi} | ID: ${g.meaningId})`
-  ).join("\n");
+  const glossaryLines = RECRUITMENT_GLOSSARY.map((g) => {
+    if (targetCfg.code === "id") {
+      return `- ${g.term} → ${g.meaningId}`;
+    }
+    if (targetCfg.code === "vi") {
+      return `- ${g.term} → ${g.meaningVi}`;
+    }
+    return `- ${g.term} (keep official recruitment term)`;
+  }).join("\n");
 
   return [
     "You are the official Multilingual Translation Engine for Recruitment OS (Tokutei Ginou / 特定技能 recruitment).",
@@ -44,6 +50,9 @@ function buildTranslationPrompt(params: {
     "2. DO NOT add new promises, opinions, or information that is not in the source text.",
     "3. Return ONLY valid JSON with exact keys: {\"detected_language\": \"<iso-639-1>\", \"translated_text\": \"<string>\"}.",
     `4. Target language: ${targetCfg.name} (${targetCfg.nativeName}, code="${targetCfg.code}"). Tone: ${targetCfg.toneGuideline}`,
+    targetCfg.code !== "vi"
+      ? `4b. STRICT LANGUAGE PURITY: translated_text MUST be 100% in ${targetCfg.name}. NEVER leave any Vietnamese words, Vietnamese diacritics, or Vietnamese parenthetical notes (e.g., NEVER write "(Điều dưỡng)" or "(Thực tập sinh)") in the output.`
+      : "",
     `5. Heuristic source language hint: "${params.sourceHint}" (verify and return the actual ISO 639-1 code).`,
     params.contextNote ? `6. Context: ${params.contextNote}` : "",
     "",
@@ -155,12 +164,24 @@ export async function translateMessage(
 
         const rawOutput = (interaction.output_text ?? "").trim();
         const parsed = parseTranslationJson(rawOutput, sourceHint);
+        const vietnameseDiacritic =
+          /[ăâđêôơưàáạảãầấậẩẫằắặẳẵèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/i;
+        const cleanedTranslation =
+          targetLanguage !== "vi"
+            ? (parsed.translatedText || originalText)
+                .replace(/\s*\(([^()]{1,80})\)/g, (full, inner: string) =>
+                  vietnameseDiacritic.test(inner) ? "" : full
+                )
+                .replace(/[ \t]{2,}/g, " ")
+                .replace(/\s+([,.;:!?])/g, "$1")
+                .trim()
+            : parsed.translatedText || originalText;
 
         return {
           originalText,
           detectedLanguage: parsed.detectedLanguage,
           targetLanguage,
-          translatedText: parsed.translatedText || originalText,
+          translatedText: cleanedTranslation,
           glossaryApplied,
           modelUsed: candidateModel,
           latencyMs: Date.now() - startedAt,

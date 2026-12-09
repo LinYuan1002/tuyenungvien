@@ -91,7 +91,10 @@ function buildConsultantPrompt(params: {
     "1. Ground ALL factual claims strictly in the Approved Knowledge Base below. If information is missing, say clearly that human staff will verify.",
     "2. NEVER guarantee visa/COE approval, job placement, Naitei, exact unverified salaries, or zero/fixed fees.",
     "3. NEVER give legal or immigration rulings (overstay, runaway, criminal record, prior visa denial, contract disputes, Tokutei 2 family sponsorship). Escalate to human staff.",
-    `4. Write draft_reply in ${targetCfg.name} (${targetCfg.nativeName}, code="${targetCfg.code}"). Tone: ${targetCfg.toneGuideline}`,
+    `4. Write draft_reply EXCLUSIVELY in ${targetCfg.name} (${targetCfg.nativeName}, code="${targetCfg.code}"). Tone: ${targetCfg.toneGuideline}`,
+    targetCfg.code !== "vi"
+      ? `4b. STRICT LANGUAGE PURITY: Because the target language is ${targetCfg.name} (NOT Vietnamese), draft_reply MUST contain ZERO Vietnamese words, ZERO Vietnamese diacritics, and ZERO Vietnamese parenthetical explanations copied from the Knowledge Base (for example, write "Kaigo (Perawat Lansia)" in Indonesian — NEVER write "Kaigo (Điều dưỡng)"). Only standard Japanese/English recruitment terms (Tokutei Ginou, Kaigo, JLPT, JFT-Basic, COE, Naitei, Rirekisho) may remain untranslated.`
+      : "4b. Write draft_reply in natural, clear Vietnamese.",
     "5. Write staff_translation_vi as a faithful Vietnamese translation of draft_reply so Vietnamese staff can review and approve it.",
     "6. Extract only explicitly stated candidate facts into suggested_profile_updates (or {} if none).",
     "",
@@ -119,7 +122,20 @@ function buildConsultantPrompt(params: {
   ].join("\n");
 }
 
-function parseConsultantJson(raw: string): {
+function stripVietnameseParentheticals(text: string, targetLanguage: string): string {
+  if (targetLanguage === "vi") return text;
+  const vietnameseDiacritic =
+    /[ăâđêôơưàáạảãầấậẩẫằắặẳẵèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/i;
+  return text
+    .replace(/\s*\(([^()]{1,80})\)/g, (full, inner: string) =>
+      vietnameseDiacritic.test(inner) ? "" : full
+    )
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .trim();
+}
+
+function parseConsultantJson(raw: string, targetLanguage: string): {
   intent: string;
   draftReply: string;
   staffTranslationVi: string;
@@ -159,7 +175,7 @@ function parseConsultantJson(raw: string): {
       if (draftReply) {
         return {
           intent,
-          draftReply,
+          draftReply: stripVietnameseParentheticals(draftReply, targetLanguage),
           staffTranslationVi: staffTranslationVi || draftReply,
           conversationSummaryVi: conversationSummaryVi || "Đã tạo bản nháp tư vấn chờ nhân sự duyệt.",
           suggestedProfileUpdates: cleanUpdates,
@@ -171,12 +187,19 @@ function parseConsultantJson(raw: string): {
     }
   }
 
-  const fallback = canonicalizeDraftText(raw) ||
+  const fallbackByLang: Record<string, string> = {
+    id: "Terima kasih atas pesan Anda. Konsultan rekrutmen kami akan memeriksa informasi ini dan segera menghubungi Anda kembali.",
+    ja: "お問い合わせありがとうございます。担当の採用コンサルタントが確認のうえ、追ってご連絡いたします。",
+    en: "Thank you for your message. Our recruitment consultant will verify the details and follow up with you shortly.",
+  };
+  const fallbackVi =
     "Cảm ơn bạn đã nhắn tin. Chuyên viên tuyển dụng của chúng tôi sẽ kiểm tra thông tin và phản hồi bạn sớm nhất.";
+  const fallback =
+    canonicalizeDraftText(raw) || fallbackByLang[targetLanguage] || fallbackVi;
   return {
     intent: "other",
     draftReply: fallback,
-    staffTranslationVi: fallback,
+    staffTranslationVi: fallbackVi,
     conversationSummaryVi: "Đã tạo bản nháp tư vấn chờ nhân sự duyệt.",
     suggestedProfileUpdates: {},
     hasStaffEscalationNotice: true,
@@ -278,7 +301,7 @@ export async function runRecruitmentConsultant(
     throw classifyGeminiError(error, usedModel);
   }
 
-  const parsed = parseConsultantJson(rawOutput);
+  const parsed = parseConsultantJson(rawOutput, targetLanguage);
 
   // 4. Deterministic Risk Guard evaluation
   const risk = evaluateDraftRisk({
