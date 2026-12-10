@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   AuthError,
   authErrorToResponse,
   requirePermission,
 } from "@/lib/auth/session";
+import {
+  appendThreadMessage,
+  getOrCreateCandidateThread,
+} from "@/modules/omnichannel/thread-persistence";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -44,24 +49,48 @@ export async function POST(request: NextRequest) {
 
     let saved = false;
     if (UUID_REGEX.test(candidate_id)) {
-      const { error } = await supabase.from("conversations").insert({
-        candidate_id,
-        channel: "internal",
-        direction: "system",
-        sender_name: staff_name,
-        content: labelMap[action],
-        metadata: { event: action, reason: reason ?? null },
-      });
+      try {
+        const conversationId = await getOrCreateCandidateThread(supabase, {
+          candidateId: candidate_id,
+          channel: "ai_copilot",
+        });
+        const message = await appendThreadMessage(supabase, {
+          conversationId,
+          candidateId: candidate_id,
+          direction: "system",
+          senderType: "system",
+          senderName: staff_name,
+          content: labelMap[action],
+          contentType: "system",
+          externalMessageId: `handoff-${action}-${randomUUID()}`,
+          metadata: { event: action, reason: reason ?? null },
+        });
+        const { error: threadError } = await supabase
+          .from("conversations")
+          .update({
+            thread_status:
+              action === "takeover"
+                ? "human_takeover"
+                : action === "handoff"
+                  ? "pending_approval"
+                  : "open",
+            human_takeover_active: action === "takeover",
+            last_message_at: message.created_at,
+          })
+          .eq("id", conversationId)
+          .eq("record_kind", "thread");
 
-      if (!error) {
+        if (threadError) throw threadError;
         saved = true;
         await supabase.from("activities").insert({
           candidate_id,
           activity_type: "note",
           title: labelMap[action],
           description: reason ?? null,
-          payload: { event: action, staff_name },
+          payload: { event: action, staff_name, conversation_id: conversationId, message_id: message.id },
         });
+      } catch {
+        saved = false;
       }
     }
 

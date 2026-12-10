@@ -1,7 +1,12 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AuthError } from "@/lib/auth/session";
 import { classifyPostgrestError, SupabaseServiceError } from "@/lib/supabase/errors";
+import {
+  appendThreadMessage,
+  getOrCreateCandidateThread,
+} from "@/modules/omnichannel/thread-persistence";
 import type {
   CandidateRecord,
   CreateActivityInput,
@@ -49,6 +54,7 @@ export interface CandidateConversationItem {
   sender_name: string | null;
   content: string;
   created_at: string;
+  delivery_status?: string | null;
 }
 
 export interface CandidateActivityItem {
@@ -164,7 +170,7 @@ export async function getCandidateDetail(
 ): Promise<CandidateDetailBundle> {
   const candidate = await getCandidateById(supabase, id);
 
-  const [docsRes, appsRes, convsRes, actsRes, apprRes] = await Promise.all([
+  const [docsRes, appsRes, messagesRes, legacyConvsRes, actsRes, apprRes] = await Promise.all([
     supabase
       .from("documents")
       .select(
@@ -180,9 +186,16 @@ export async function getCandidateDetail(
       .eq("candidate_id", id)
       .order("created_at", { ascending: false }),
     supabase
+      .from("messages")
+      .select("id, conversation_id, direction, sender_name, original_content, delivery_status, created_at")
+      .eq("candidate_id", id)
+      .order("created_at", { ascending: false }),
+    supabase
       .from("conversations")
       .select("id, channel, direction, sender_name, content, created_at")
       .eq("candidate_id", id)
+      .eq("record_kind", "legacy_message")
+      .is("migrated_to_thread_id", null)
       .order("created_at", { ascending: false }),
     supabase
       .from("activities")
@@ -199,11 +212,46 @@ export async function getCandidateDetail(
       .order("created_at", { ascending: false }),
   ]);
 
+  const messageRows = (messagesRes.data ?? []) as Array<{
+    id: string;
+    conversation_id: string;
+    direction: string;
+    sender_name: string | null;
+    original_content: string;
+    delivery_status: string;
+    created_at: string;
+  }>;
+  const threadIds = [...new Set(messageRows.map((row) => row.conversation_id))];
+  const threadChannelMap = new Map<string, string>();
+  if (threadIds.length > 0) {
+    const { data: threads } = await supabase
+      .from("conversations")
+      .select("id, channel")
+      .eq("record_kind", "thread")
+      .in("id", threadIds);
+    for (const thread of threads ?? []) {
+      threadChannelMap.set(thread.id as string, thread.channel as string);
+    }
+  }
+
+  const conversations: CandidateConversationItem[] = [
+    ...messageRows.map((row) => ({
+      id: row.id,
+      channel: threadChannelMap.get(row.conversation_id) ?? "internal",
+      direction: row.direction,
+      sender_name: row.sender_name,
+      content: row.original_content,
+      created_at: row.created_at,
+      delivery_status: row.delivery_status,
+    })),
+    ...((legacyConvsRes.data ?? []) as CandidateConversationItem[]),
+  ].sort((a, b) => b.created_at.localeCompare(a.created_at));
+
   return {
     candidate,
     documents: (docsRes.data ?? []) as CandidateDocumentItem[],
     applications: (appsRes.data ?? []) as unknown as CandidateApplicationItem[],
-    conversations: (convsRes.data ?? []) as CandidateConversationItem[],
+    conversations,
     activities: (actsRes.data ?? []) as CandidateActivityItem[],
     approvals: (apprRes.data ?? []) as CandidateApprovalItem[],
   };
@@ -289,24 +337,37 @@ export async function addCandidateConversation(
   input: CreateConversationInput
 ): Promise<CandidateConversationItem> {
   await getCandidateById(supabase, candidateId);
+  const conversationId = await getOrCreateCandidateThread(supabase, {
+    candidateId,
+    channel: input.channel,
+  });
+  const message = await appendThreadMessage(supabase, {
+    conversationId,
+    candidateId,
+    direction: input.direction,
+    senderType:
+      input.direction === "inbound"
+        ? "candidate"
+        : input.direction === "outbound"
+          ? "staff"
+          : "system",
+    senderName: input.sender_name,
+    content: input.content,
+    deliveryStatus: input.direction === "outbound" ? "draft" : "received",
+    contentType: input.direction === "system" ? "system" : "text",
+    externalMessageId: `candidate-log-${randomUUID()}`,
+    metadata: { source: "candidate_detail_manual_log" },
+  });
 
-  const { data, error } = await supabase
-    .from("conversations")
-    .insert({
-      candidate_id: candidateId,
-      channel: input.channel,
-      direction: input.direction,
-      sender_name: input.sender_name,
-      content: input.content,
-    })
-    .select("id, channel, direction, sender_name, content, created_at")
-    .single();
-
-  if (error) {
-    throw classifyPostgrestError(error, "lịch sử tư vấn");
-  }
-
-  return data as CandidateConversationItem;
+  return {
+    id: message.id,
+    channel: input.channel,
+    direction: input.direction,
+    sender_name: input.sender_name,
+    content: input.content,
+    created_at: message.created_at,
+    delivery_status: input.direction === "outbound" ? "draft" : "received",
+  };
 }
 
 export async function addCandidateActivity(

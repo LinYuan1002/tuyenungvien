@@ -104,7 +104,7 @@ export function CandidateDetailClient({
           ...prev,
         ]);
         setConvContent("");
-        setToast("Đã lưu lịch sử tư vấn vào Supabase.");
+        setToast("Đã lưu nội dung trong messages. Tin outbound đang là nháp, chưa được gửi.");
       }
     } finally {
       setConvBusy(false);
@@ -646,6 +646,16 @@ export function CandidateDetailClient({
                         {new Date(item.created_at).toLocaleString("vi-VN")}
                       </span>
                     </div>
+                    {item.delivery_status === "draft" && (
+                      <span className="mt-2 inline-flex rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                        Bản nháp · chưa gửi
+                      </span>
+                    )}
+                    {item.delivery_status === "legacy_unverified" && (
+                      <span className="mt-2 inline-flex rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                        Lịch sử cũ · chưa xác minh đã gửi
+                      </span>
+                    )}
                     <p className="mt-1.5 whitespace-pre-line text-slate-700">
                       {item.content}
                     </p>

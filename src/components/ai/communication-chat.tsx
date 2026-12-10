@@ -152,9 +152,9 @@ export function CommunicationChat() {
 
       if (json.mode === "human_takeover") {
         appendActivity(
-          `${staffName} đã gửi phản hồi trực tiếp`,
+          `${staffName} đã tạo nháp phản hồi`,
           json.persistence?.saved
-            ? "Đã lưu vào Supabase conversations"
+            ? "Đã lưu trong messages với trạng thái nháp; chưa gửi ra kênh"
             : "Phiên thử nghiệm nội bộ"
         );
         return;
@@ -318,8 +318,8 @@ export function CommunicationChat() {
         {humanTakeover && (
           <div className="flex items-center justify-between border-b border-teal-200 bg-teal-50 px-4 py-2 text-xs text-teal-900">
             <span className="font-medium">
-              Chế độ nhân viên tiếp quản đang bật — tin nhắn bạn gửi sẽ được lưu
-              với tư cách <strong>{staffName}</strong> (AI tạm dừng).
+              Chế độ nhân viên tiếp quản đang bật — nội dung bạn nhập được lưu
+              dưới dạng nháp của <strong>{staffName}</strong>, chưa gửi ra kênh (AI tạm dừng).
             </span>
             <input
               type="text"
@@ -455,7 +455,7 @@ export function CommunicationChat() {
                           <span className="inline-flex items-center gap-1">
                             <CheckCircle2 className="h-3 w-3 text-teal-600" />
                             {msg.aiMeta.savedToDb
-                              ? "Đã lưu Supabase"
+                              ? "Đã lưu nháp trong messages · chưa gửi"
                               : "Chế độ sandbox"}
                           </span>
                           <div className="flex items-center gap-1.5">

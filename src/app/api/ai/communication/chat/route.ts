@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   AuthError,
@@ -10,6 +11,10 @@ import {
   MAX_COMMUNICATION_INPUT_CHARS,
   runCommunicationAgent,
 } from "@/lib/ai/communication-agent";
+import {
+  appendThreadMessage,
+  getOrCreateCandidateThread,
+} from "@/modules/omnichannel/thread-persistence";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -91,33 +96,35 @@ export async function POST(request: NextRequest) {
     if (human_takeover_active) {
       const sender = staff_name?.trim() || "Nhân viên tuyển dụng";
       if (supabaseClient && isUuid) {
-        const { data: savedRow, error: saveErr } = await supabaseClient
-          .from("conversations")
-          .insert({
-            candidate_id,
-            channel: "internal",
+        try {
+          const threadId = await getOrCreateCandidateThread(supabaseClient, {
+            candidateId: candidate_id,
+            channel: "ai_copilot",
+          });
+          await appendThreadMessage(supabaseClient, {
+            conversationId: threadId,
+            candidateId: candidate_id,
             direction: "outbound",
-            sender_name: sender,
+            senderType: "staff",
+            senderName: sender,
             content: message,
-            metadata: { mode: "human_takeover" },
-          })
-          .select("id")
-          .single();
-
-        if (!saveErr && savedRow) {
-          persistedConversationId = savedRow.id;
+            deliveryStatus: "draft",
+            externalMessageId: `human-${randomUUID()}`,
+            metadata: { mode: "human_takeover", source: "communication_chat" },
+          });
+          persistedConversationId = threadId;
           persistenceStatus = { saved: true };
           await supabaseClient.from("activities").insert({
             candidate_id,
             activity_type: "note",
-            title: `${sender} phản hồi trực tiếp ứng viên`,
+            title: `${sender} tạo nháp phản hồi trong hội thoại`,
             description: message.slice(0, 300),
-            payload: { conversation_id: savedRow.id, mode: "human_takeover" },
+            payload: { conversation_id: threadId, mode: "human_takeover" },
           });
-        } else if (saveErr) {
+        } catch {
           persistenceStatus = {
             saved: false,
-            reason: saveErr.code ?? "DB_WRITE_FAILED",
+            reason: "DB_WRITE_FAILED",
           };
         }
       }
@@ -129,6 +136,7 @@ export async function POST(request: NextRequest) {
           conversationId: persistedConversationId,
           sender,
           reply: message,
+          deliveryStatus: persistenceStatus.saved ? "draft" : null,
           persistence: persistenceStatus,
         },
         { status: 200 }
@@ -136,14 +144,30 @@ export async function POST(request: NextRequest) {
     }
 
     // Mode B: Candidate message -> Gemini Communication AI
+    let threadId: string | null = null;
+    let inboundMessageSaved = false;
     if (supabaseClient && isUuid) {
-      await supabaseClient.from("conversations").insert({
-        candidate_id,
-        channel: "ai_copilot",
-        direction: "inbound",
-        sender_name: "Ứng viên",
-        content: message,
-      });
+      try {
+        threadId = await getOrCreateCandidateThread(supabaseClient, {
+          candidateId: candidate_id,
+          channel: "ai_copilot",
+        });
+        await appendThreadMessage(supabaseClient, {
+          conversationId: threadId,
+          candidateId: candidate_id,
+          direction: "inbound",
+          senderType: "candidate",
+          senderName: "Ứng viên",
+          content: message,
+          originalLanguage: "und",
+          externalMessageId: `candidate-${randomUUID()}`,
+          metadata: { source: "communication_chat" },
+        });
+        inboundMessageSaved = true;
+        persistedConversationId = threadId;
+      } catch {
+        persistenceStatus = { saved: false, reason: "DB_WRITE_FAILED" };
+      }
     }
 
     const aiRun = await runCommunicationAgent({
@@ -152,15 +176,18 @@ export async function POST(request: NextRequest) {
       candidateContext,
     });
 
-    if (supabaseClient && isUuid) {
-      const { data: savedAi, error: aiSaveErr } = await supabaseClient
-        .from("conversations")
-        .insert({
-          candidate_id,
-          channel: "ai_copilot",
+    if (supabaseClient && isUuid && threadId) {
+      try {
+        const savedAi = await appendThreadMessage(supabaseClient, {
+          conversationId: threadId,
+          candidateId: candidate_id,
           direction: "outbound",
-          sender_name: "Communication AI",
+          senderType: "ai_draft",
+          senderName: "Communication AI",
           content: aiRun.result.reply,
+          deliveryStatus: "draft",
+          originalLanguage: aiRun.result.detected_language,
+          externalMessageId: `ai-${randomUUID()}`,
           metadata: {
             model: aiRun.model,
             interaction_id: aiRun.interactionId,
@@ -173,13 +200,9 @@ export async function POST(request: NextRequest) {
             total_tokens: aiRun.totalTokens,
             latency_ms: aiRun.latencyMs,
           },
-        })
-        .select("id")
-        .single();
+        });
 
-      if (!aiSaveErr && savedAi) {
-        persistedConversationId = savedAi.id;
-        persistenceStatus = { saved: true };
+        persistenceStatus = { saved: inboundMessageSaved };
         await supabaseClient.from("activities").insert({
           candidate_id,
           activity_type: "ai_screening",
@@ -188,16 +211,17 @@ export async function POST(request: NextRequest) {
             ? `Cần chuyển nhân viên: ${aiRun.result.handoff_reason ?? "Xác minh thêm"}`
             : aiRun.result.reply.slice(0, 240),
           payload: {
-            conversation_id: savedAi.id,
+            conversation_id: threadId,
+            message_id: savedAi.id,
             model: aiRun.model,
             total_tokens: aiRun.totalTokens,
             needs_human_handoff: aiRun.result.needs_human_handoff,
           },
         });
-      } else if (aiSaveErr) {
+      } catch {
         persistenceStatus = {
           saved: false,
-          reason: aiSaveErr.code ?? "DB_WRITE_FAILED",
+          reason: "DB_WRITE_FAILED",
         };
       }
     }
