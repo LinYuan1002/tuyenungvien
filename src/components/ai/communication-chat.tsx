@@ -82,7 +82,6 @@ export function CommunicationChat() {
       .then((json) => {
         if (json?.ok && Array.isArray(json.data) && json.data.length > 0) {
           setCandidates(json.data as CandidateRecord[]);
-          setSelectedCandidateId(json.data[0].id);
         }
       })
       .catch(() => {
@@ -259,6 +258,9 @@ export function CommunicationChat() {
                 onChange={(e) => setSelectedCandidateId(e.target.value)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
               >
+                <option value="INTERNAL-SANDBOX-001">
+                  Sandbox nội bộ · không lưu hồ sơ thật
+                </option>
                 {candidates.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.candidate_code ?? c.id.slice(0, 8)} — {c.full_name}
