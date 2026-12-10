@@ -1,7 +1,7 @@
 # Migration 0004 Review — Schema Expansion & Safe Conversations Backfill (Security Revision 2)
 
 > **File:** [supabase/migrations/202612080004_schema_expansion.sql](file:///Users/tranquyet/Projects/recruitment-os/supabase/migrations/202612080004_schema_expansion.sql)  
-> **Status:** Prepared for Human Review ONLY (**NOT executed against Supabase**)
+> **Status (updated 2026-12-10):** The production catalog contains the expected 0004 schema objects and migration history records `202612080004` as applied after read-only checks. Migration `202612100009_backfill_legacy_conversations.sql` subsequently completed the 7 legacy rows created on 2026-12-09, preserving the source rows and marking outbound history `legacy_unverified`. This confirms observed database state, not statement-by-statement execution of this exact file. See [the migration history recovery report](SUPABASE_MIGRATION_HISTORY_RECOVERY.md).
 
 ---
 

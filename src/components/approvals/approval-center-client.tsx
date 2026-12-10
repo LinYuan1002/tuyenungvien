@@ -113,7 +113,10 @@ export function ApprovalCenterClient() {
         setFeedback({ type: "err", text: json?.error?.message || "Phê duyệt thất bại." });
       } else {
         setFeedback({
-          type: "ok",
+          type:
+            json.data.idempotentReplay && json.data.deliveryStatus === "failed"
+              ? "err"
+              : "ok",
           text: `Đã phê duyệt thành công (Hash v1: ${(item.content_sha256 ?? "").slice(0, 12)}…).`,
         });
         await loadApprovals(statusFilter);
@@ -167,8 +170,13 @@ export function ApprovalCenterClient() {
         setFeedback({ type: "err", text: json?.error?.message || "Gửi tin nhắn thất bại." });
       } else {
         setFeedback({
-          type: "ok",
-          text: `Đã gửi tin nhắn qua kênh ${json.data.channelCode} (Trạng thái: ${json.data.deliveryStatus} · ID: ${json.data.providerMessageId}).`,
+          type:
+            json.data.idempotentReplay && json.data.deliveryStatus === "failed"
+              ? "err"
+              : "ok",
+          text: json.data.idempotentReplay
+            ? `Không gửi lặp. Lần gửi trước qua ${json.data.channelCode} đang ở trạng thái ${json.data.deliveryStatus}.`
+            : `Đã gửi tin nhắn qua kênh ${json.data.channelCode} (Trạng thái: ${json.data.deliveryStatus} · ID: ${json.data.providerMessageId}).`,
         });
         await loadApprovals(statusFilter);
       }

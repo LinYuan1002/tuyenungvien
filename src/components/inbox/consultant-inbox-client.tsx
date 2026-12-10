@@ -456,8 +456,13 @@ export function ConsultantInboxClient() {
           });
         } else {
           setBanner({
-            type: "ok",
-            text: `Đã gửi tin nhắn thành công qua kênh ${delJson.data.channelCode}!`,
+            type:
+              delJson.data.idempotentReplay && delJson.data.deliveryStatus === "failed"
+                ? "err"
+                : "ok",
+            text: delJson.data.idempotentReplay
+              ? `Không gửi lặp. Lần gửi trước qua ${delJson.data.channelCode} đang ở trạng thái ${delJson.data.deliveryStatus}.`
+              : `Đã gửi tin nhắn thành công qua kênh ${delJson.data.channelCode}!`,
           });
         }
       } else {

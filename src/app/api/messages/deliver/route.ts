@@ -8,7 +8,6 @@ export const runtime = "nodejs";
 // Notice: NEVER accepts raw message text — ONLY an approved approvalId!
 const deliverSchema = z.object({
   approvalId: z.string().uuid("approvalId phải là UUID hợp lệ."),
-  idempotencyKey: z.string().trim().min(4).max(160).optional().nullable(),
 });
 
 export async function POST(request: NextRequest) {
@@ -32,6 +31,23 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await deliverApprovedMessage(ctx, parsed.data);
+    if (result.deliveryStatus === "failed") {
+      return NextResponse.json(
+        {
+          ok: false,
+          data: result,
+          error: {
+            code: result.idempotentReplay
+              ? "DELIVERY_PREVIOUS_ATTEMPT_FAILED"
+              : "DELIVERY_FAILED",
+            message: result.idempotentReplay
+              ? "Lần gửi trước thất bại. Hệ thống không tự gửi lại để tránh gửi trùng; cần kiểm tra trạng thái với nhà cung cấp trước khi thử lại."
+              : "Nhà cung cấp từ chối gửi tin nhắn. Kiểm tra cấu hình hoặc phản hồi của kênh.",
+          },
+        },
+        { status: result.idempotentReplay ? 409 : 502 }
+      );
+    }
     return NextResponse.json({ ok: true, data: result });
   } catch (error) {
     if (error instanceof AuthError) return authErrorToResponse(error);

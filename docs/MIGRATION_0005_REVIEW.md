@@ -1,7 +1,7 @@
 # Migration 0005 Review — Security, Approval-First Triggers, 6-Role RLS & Minimum Grants (Security Revision 2)
 
 > **File:** [supabase/migrations/202612080005_security_rls_grants.sql](file:///Users/tranquyet/Projects/recruitment-os/supabase/migrations/202612080005_security_rls_grants.sql)  
-> **Status:** Prepared for Human Review ONLY (**NOT executed against Supabase**)
+> **Status (updated 2026-12-10):** This Revision 2 review is superseded by [Migration 0005 Revision 3 review](MIGRATION_0005_REVISION_3_REVIEW.md). The production catalog matches the Revision 3 object inventory and migration history records `202612080005` as applied after read-only checks; this does not prove that this Revision 2 SQL file was executed. Runtime security tests remain pending.
 
 ---
 

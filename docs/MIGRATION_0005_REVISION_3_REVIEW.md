@@ -3,7 +3,7 @@
 > **Target File:** [supabase/migrations/202612080005_security_rls_grants.sql](file:///Users/tranquyet/Projects/recruitment-os/supabase/migrations/202612080005_security_rls_grants.sql)  
 > **Related Test Plan:** [docs/MIGRATION_0005_SECURITY_TEST_PLAN.md](file:///Users/tranquyet/Projects/recruitment-os/docs/MIGRATION_0005_SECURITY_TEST_PLAN.md)  
 > **Review Date:** 2026-12-08  
-> **Execution Status:** **NOT EXECUTED** against Supabase. Only read-only static SQL analysis was performed; all live PostgreSQL runtime test cases remain **NOT EXECUTED (Pending Staging Run)**.
+> **Execution Status (updated 2026-12-10):** The production catalog contains the Revision 3 policy, function, and trigger inventory. Supabase CLI migration history was initially empty; version `202612080005` was recorded as applied after read-only catalog checks. The repair command updated history only and did not execute this SQL file. The 16 live PostgreSQL runtime test cases remain **NOT EXECUTED (Pending Staging Run)**, and catalog presence alone does not prove full statement-by-statement equivalence.
 
 ---
 
@@ -47,7 +47,7 @@
 
 ## 4. Remaining Assumptions & Unresolved Issues (Explicit Pre-Approval Disclosures)
 
-1. **No Live PostgreSQL Execution Yet:** Per strict safety rules, `0004` and `0005` Revision 3 have **not** been executed on a live PostgreSQL instance. All 16 test cases in `MIGRATION_0005_SECURITY_TEST_PLAN.md` must be run on an isolated staging/branch database before production rollout.
+1. **Runtime Tests Still Pending:** Production catalog checks confirm the expected high-level Revision 3 schema objects, and migration history now records `202612080005` as applied. This does not replace execution of all 16 test cases in `MIGRATION_0005_SECURITY_TEST_PLAN.md` on an isolated staging/branch database before future security changes or a fresh rollout.
 2. **App-Layer Precedence Alignment (`src/lib/auth/session.ts`):** `session.ts` still prefers `user.app_metadata?.role` over `profileRow?.role` (Phase 0 code). Updating `session.ts` to prefer `profileRow?.role` (matching `0005` Rev 3) is out of scope for this SQL-only revision and should be applied before enabling live role downgrades.
 3. **`VIEWER` Dashboard Overview Compatibility:** Once `0005` Rev 3 is applied, `VIEWER` cannot read `candidates`, `applications`, or `activities`. `/api/dashboard/overview` will return empty candidate lists for `VIEWER` until a non-PII aggregate view/RPC is added.
 4. **Rollback Plan Sync:** `docs/MIGRATION_ROLLBACK_PLAN.md` (Scenario A) was written against Revision 2 (8 triggers, 12 new functions, 50 policies). Before applying Revision 3, update Scenario A in `MIGRATION_ROLLBACK_PLAN.md` to include the 3 additional triggers/functions added in Revision 3 (`trg_protect_profile_role_assignment`, `trg_protect_candidate_sensitive_columns`, `trg_protect_audit_logs_append_only`) and the 51st policy (`profiles_update_admin_non_admin_staff`).

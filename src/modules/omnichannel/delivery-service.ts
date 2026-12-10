@@ -1,5 +1,4 @@
 import "server-only";
-import { randomUUID } from "node:crypto";
 import type { AuthenticatedContext } from "@/lib/auth/session";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { DraftKind } from "@/modules/ai/canonical-hash";
@@ -21,7 +20,6 @@ export class DeliveryServiceError extends Error {
 
 export interface DeliverApprovedInput {
   approvalId: string;
-  idempotencyKey?: string | null;
 }
 
 /**
@@ -38,8 +36,6 @@ export async function deliverApprovedMessage(
   ctx: AuthenticatedContext,
   input: DeliverApprovedInput
 ) {
-  const idempotencyKey = input.idempotencyKey?.trim() || `deliv_${input.approvalId}_${randomUUID()}`;
-
   // 1. Load approval under caller's RLS scope
   const { data: approval, error: apprErr } = await ctx.supabase
     .from("approvals")
@@ -172,28 +168,71 @@ export async function deliverApprovedMessage(
     );
   }
 
+  // A delivery belongs to the approval, not to an individual HTTP request.
+  // Replays return its recorded state and never dispatch the same approval again.
+  const idempotencyKey = `deliv_${approval.id}`;
+  const { data: priorDelivery, error: priorDeliveryErr } = await admin
+    .from("message_delivery_logs")
+    .select("id, message_id, approval_id, draft_revision_id, verified_content_sha256, channel_code, status, provider_message_id")
+    .eq("approval_id", approval.id)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (priorDeliveryErr) {
+    throw new DeliveryServiceError(
+      "DELIVERY_STATUS_LOOKUP_FAILED",
+      "Không thể xác minh trạng thái gửi trước đó; hệ thống đã dừng để tránh gửi trùng.",
+      503
+    );
+  }
+
+  if (priorDelivery) {
+    return {
+      messageId: priorDelivery.message_id as string,
+      deliveryLogId: priorDelivery.id as string,
+      channelCode: priorDelivery.channel_code as string,
+      deliveryStatus: priorDelivery.status as string,
+      providerMessageId: priorDelivery.provider_message_id as string | null,
+      verifiedContentSha256: priorDelivery.verified_content_sha256 as string,
+      idempotentReplay: true,
+    };
+  }
+
   // 5a. Insert outbound message as 'queued' bound to approved_revision_id
-  const { data: outMsg, error: msgErr } = await admin
+  let { data: outMsg, error: msgErr } = await admin
     .from("messages")
-    .insert({
-      conversation_id: conv.id,
-      candidate_id: conv.candidate_id,
-      direction: "outbound",
-      sender_type: "staff",
-      sender_profile_id: ctx.profile.id,
-      sender_name: ctx.profile.fullName,
-      original_content: revision.draft_content,
-      original_language: revision.target_language,
-      content_type: "text",
-      delivery_status: "queued",
-      approved_revision_id: revision.id,
-      metadata: {
-        approval_id: approval.id,
-        channel_code: adapter.code,
-      },
-    })
     .select("id")
-    .single();
+    .eq("approved_revision_id", revision.id)
+    .eq("direction", "outbound")
+    .limit(1)
+    .maybeSingle();
+
+  if (!outMsg && !msgErr) {
+    const insertedMessage = await admin
+      .from("messages")
+      .insert({
+        conversation_id: conv.id,
+        candidate_id: conv.candidate_id,
+        direction: "outbound",
+        sender_type: "staff",
+        sender_profile_id: ctx.profile.id,
+        sender_name: ctx.profile.fullName,
+        original_content: revision.draft_content,
+        original_language: revision.target_language,
+        content_type: "text",
+        delivery_status: "queued",
+        approved_revision_id: revision.id,
+        metadata: {
+          approval_id: approval.id,
+          channel_code: adapter.code,
+        },
+      })
+      .select("id")
+      .single();
+    outMsg = insertedMessage.data;
+    msgErr = insertedMessage.error;
+  }
 
   if (msgErr || !outMsg) {
     throw new DeliveryServiceError(
@@ -220,6 +259,31 @@ export async function deliverApprovedMessage(
     .single();
 
   if (logErr || !logRow) {
+    if (logErr?.code === "23505") {
+      // A concurrent request won the unique approval-scoped idempotency key.
+      // Remove this request's unused message before returning the winner's state.
+      await admin.from("messages").delete().eq("id", outMsg.id);
+      const { data: winner } = await admin
+        .from("message_delivery_logs")
+        .select("id, message_id, verified_content_sha256, channel_code, status, provider_message_id")
+        .eq("approval_id", approval.id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (winner) {
+        return {
+          messageId: winner.message_id as string,
+          deliveryLogId: winner.id as string,
+          channelCode: winner.channel_code as string,
+          deliveryStatus: winner.status as string,
+          providerMessageId: winner.provider_message_id as string | null,
+          verifiedContentSha256: winner.verified_content_sha256 as string,
+          idempotentReplay: true,
+        };
+      }
+    }
+
+    await admin.from("messages").delete().eq("id", outMsg.id);
     throw new DeliveryServiceError(
       "DB_DELIVERY_GATE_BLOCKED",
       logErr?.message || "Cổng bảo vệ DB từ chối gửi tin nhắn (approval không hợp lệ hoặc đã bị vô hiệu hóa).",
@@ -288,5 +352,6 @@ export async function deliverApprovedMessage(
     deliveryStatus: dispatch.deliveryStatus,
     providerMessageId: dispatch.providerMessageId,
     verifiedContentSha256: gate.verifiedContentSha256,
+    idempotentReplay: false,
   };
 }
