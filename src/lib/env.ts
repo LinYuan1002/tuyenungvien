@@ -52,6 +52,14 @@ function parseEnv(): ServerEnv {
 
 export const env = parseEnv();
 
+export function getDeploymentEnvironment(): string {
+  return (
+    process.env.VERCEL_TARGET_ENV?.trim() ||
+    process.env.VERCEL_ENV?.trim() ||
+    env.NODE_ENV
+  );
+}
+
 export function getSupabasePublishableKey(): string | undefined {
   return (
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||

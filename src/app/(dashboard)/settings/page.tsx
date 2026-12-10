@@ -1,4 +1,4 @@
-import { env, getIntegrationStatus } from "@/lib/env";
+import { env, getDeploymentEnvironment, getIntegrationStatus } from "@/lib/env";
 import { PageHeader, StatusBadge } from "@/components/shared/data-states";
 import { ConnectionTester } from "@/components/dashboard/connection-tester";
 import { ChannelConnectionsPanel } from "@/components/settings/channel-connections-panel";
@@ -37,7 +37,7 @@ export default function SettingsPage() {
           </div>
           <p className="mt-1 text-xs text-slate-500">
             Môi trường hiện tại:{" "}
-            <strong className="text-slate-800">{env.NODE_ENV}</strong> ·
+            <strong className="text-slate-800">{getDeploymentEnvironment()}</strong> ·
             Publishable Key cho frontend/SSR, Secret Key chỉ chạy server-side.
           </p>
           <div className="mt-4">

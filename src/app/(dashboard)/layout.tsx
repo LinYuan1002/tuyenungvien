@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { env, getIntegrationStatus } from "@/lib/env";
+import { getDeploymentEnvironment, getIntegrationStatus } from "@/lib/env";
 import { AuthError, requireAuth } from "@/lib/auth/session";
 import { DashboardShell } from "@/components/layout/dashboard-shell";
 
@@ -29,11 +29,7 @@ export default async function DashboardLayout({
   return (
     <DashboardShell
       integrations={integrations}
-      environment={
-        process.env.VERCEL_TARGET_ENV ??
-        process.env.VERCEL_ENV ??
-        env.NODE_ENV
-      }
+      environment={getDeploymentEnvironment()}
       user={staffUser}
     >
       {children}

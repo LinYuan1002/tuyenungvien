@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
-import { env, getIntegrationStatus } from "@/lib/env";
+import {
+  env,
+  getDeploymentEnvironment,
+  getIntegrationStatus,
+} from "@/lib/env";
 import type { HealthResponse } from "@/types/domain";
 
 export async function GET() {
@@ -7,7 +11,7 @@ export async function GET() {
     status: "ok",
     app: env.NEXT_PUBLIC_APP_NAME,
     timestamp: new Date().toISOString(),
-    environment: env.NODE_ENV,
+    environment: getDeploymentEnvironment(),
     integrations: getIntegrationStatus(),
   };
 
