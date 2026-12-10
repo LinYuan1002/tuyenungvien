@@ -29,7 +29,11 @@ export default async function DashboardLayout({
   return (
     <DashboardShell
       integrations={integrations}
-      environment={env.NODE_ENV}
+      environment={
+        process.env.VERCEL_TARGET_ENV ??
+        process.env.VERCEL_ENV ??
+        env.NODE_ENV
+      }
       user={staffUser}
     >
       {children}

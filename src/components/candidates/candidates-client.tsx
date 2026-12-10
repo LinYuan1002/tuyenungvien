@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  ChevronLeft,
+  ChevronRight,
   Eye,
   Pencil,
   Plus,
@@ -30,6 +32,8 @@ import {
   COUNTRIES,
 } from "@/components/candidates/candidate-form-modal";
 
+const PAGE_SIZE = 50;
+
 type FetchState =
   | { status: "loading" }
   | { status: "success"; items: CandidateRecord[]; total: number }
@@ -46,6 +50,7 @@ export function CandidatesClient({
   const [jlpt, setJlpt] = useState("");
   const [sector, setSector] = useState("");
   const [stage, setStage] = useState("");
+  const [offset, setOffset] = useState(0);
 
   const [state, setState] = useState<FetchState>({ status: "loading" });
   const [modalMode, setModalMode] = useState<"create" | "edit" | null>(null);
@@ -62,6 +67,10 @@ export function CandidatesClient({
     text: string;
   } | null>(null);
 
+  useEffect(() => {
+    setOffset(0);
+  }, [q, nationality, jlpt, sector, stage]);
+
   const loadCandidates = useCallback(async () => {
     setState({ status: "loading" });
     const params = new URLSearchParams();
@@ -70,7 +79,8 @@ export function CandidatesClient({
     if (jlpt) params.set("jlpt", jlpt);
     if (sector) params.set("sector", sector);
     if (stage) params.set("stage", stage);
-    params.set("limit", "50");
+    params.set("limit", String(PAGE_SIZE));
+    params.set("offset", String(offset));
 
     try {
       const res = await fetch(`/api/candidates?${params.toString()}`, {
@@ -92,13 +102,19 @@ export function CandidatesClient({
       }
 
       const items = (json.data ?? []) as CandidateRecord[];
+      const total = json.pagination?.total ?? items.length;
+      if (items.length === 0 && offset >= total && offset > 0) {
+        setOffset(Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE);
+        return;
+      }
+
       if (items.length === 0) {
         setState({ status: "empty" });
       } else {
         setState({
           status: "success",
           items,
-          total: json.pagination?.total ?? items.length,
+          total,
         });
       }
     } catch {
@@ -109,7 +125,7 @@ export function CandidatesClient({
         hint: "Kiểm tra server đang chạy và thử lại.",
       });
     }
-  }, [q, nationality, jlpt, sector, stage]);
+  }, [q, nationality, jlpt, sector, stage, offset]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -467,6 +483,42 @@ export function CandidatesClient({
               </tbody>
             </table>
           </div>
+
+          {state.total > PAGE_SIZE && (
+            <nav
+              aria-label="Phân trang danh sách ứng viên"
+              className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-3 text-xs"
+            >
+              <span className="text-slate-500">
+                Hiển thị {offset + 1}–{offset + state.items.length} trên {state.total} ứng viên
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Trang trước"
+                  disabled={offset === 0}
+                  onClick={() => setOffset((current) => Math.max(0, current - PAGE_SIZE))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  Trước
+                </button>
+                <span className="text-slate-600">
+                  Trang {Math.floor(offset / PAGE_SIZE) + 1} / {Math.ceil(state.total / PAGE_SIZE)}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Trang tiếp theo"
+                  disabled={offset + PAGE_SIZE >= state.total}
+                  onClick={() => setOffset((current) => current + PAGE_SIZE)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Tiếp
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </nav>
+          )}
         </div>
       )}
 

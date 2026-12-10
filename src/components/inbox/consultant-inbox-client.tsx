@@ -116,6 +116,8 @@ export function ConsultantInboxClient() {
 
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [threadsError, setThreadsError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [aiDrafting, setAiDrafting] = useState(false);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -160,23 +162,31 @@ export function ConsultantInboxClient() {
   const loadThreads = useCallback(
     async (selectId?: string) => {
       setLoadingThreads(true);
+      setThreadsError(null);
       try {
         const res = await fetch("/api/inbox/threads", { cache: "no-store" });
         const json = await res.json();
-        if (res.ok && json.ok) {
-          const list: ThreadSummary[] = json.data.threads ?? [];
-          const cands: CandidateOption[] = json.data.candidates ?? [];
-          setThreads(list);
-          setCandidates(cands);
-          if (!simCandidateId && cands[0]) {
-            setSimCandidateId(cands[0].id);
-          }
-          if (selectId) {
-            setSelectedThreadId(selectId);
-          } else if (!selectedThreadId && list[0]) {
-            setSelectedThreadId(list[0].id);
-          }
+        if (!res.ok || !json.ok) {
+          setThreadsError(
+            json?.error?.message ?? "Không thể tải danh sách hội thoại. Vui lòng thử lại."
+          );
+          return;
         }
+
+        const list: ThreadSummary[] = json.data.threads ?? [];
+        const cands: CandidateOption[] = json.data.candidates ?? [];
+        setThreads(list);
+        setCandidates(cands);
+        if (!simCandidateId && cands[0]) {
+          setSimCandidateId(cands[0].id);
+        }
+        if (selectId) {
+          setSelectedThreadId(selectId);
+        } else if (!selectedThreadId && list[0]) {
+          setSelectedThreadId(list[0].id);
+        }
+      } catch {
+        setThreadsError("Lỗi kết nối khi tải hội thoại. Vui lòng kiểm tra mạng và thử lại.");
       } finally {
         setLoadingThreads(false);
       }
@@ -186,17 +196,28 @@ export function ConsultantInboxClient() {
 
   const loadThreadDetail = useCallback(async (threadId: string) => {
     setLoadingDetail(true);
+    setDetailError(null);
+    setActiveThread(null);
+    setMessages([]);
+    setDrafts([]);
     try {
       const res = await fetch(`/api/inbox/threads/${threadId}`, { cache: "no-store" });
       const json = await res.json();
-      if (res.ok && json.ok) {
-        setActiveThread(json.data.thread);
-        setMessages(json.data.messages ?? []);
-        setDrafts(json.data.drafts ?? []);
-        if (json.data.thread?.primary_language) {
-          setTargetLang(json.data.thread.primary_language);
-        }
+      if (!res.ok || !json.ok) {
+        setDetailError(
+          json?.error?.message ?? "Không thể tải nội dung hội thoại. Vui lòng thử lại."
+        );
+        return;
       }
+
+      setActiveThread(json.data.thread);
+      setMessages(json.data.messages ?? []);
+      setDrafts(json.data.drafts ?? []);
+      if (json.data.thread?.primary_language) {
+        setTargetLang(json.data.thread.primary_language);
+      }
+    } catch {
+      setDetailError("Lỗi kết nối khi tải nội dung hội thoại. Vui lòng thử lại.");
     } finally {
       setLoadingDetail(false);
     }
@@ -351,7 +372,15 @@ export function ConsultantInboxClient() {
 
   async function handleComposeDraft(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedThreadId || !staffReplyVi.trim()) return;
+    if (
+      !selectedThreadId ||
+      !activeThread ||
+      detailError ||
+      loadingDetail ||
+      !staffReplyVi.trim()
+    ) {
+      return;
+    }
     setBusyAction(true);
     setBanner(null);
     try {
@@ -621,13 +650,28 @@ export function ConsultantInboxClient() {
           </div>
 
           <div className="max-h-[640px] flex-1 divide-y divide-slate-100 overflow-y-auto">
-            {filteredThreads.length === 0 ? (
+            {threadsError && (
+              <div
+                role="alert"
+                className="m-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800"
+              >
+                <p>{threadsError}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadThreads()}
+                  className="mt-2 font-semibold underline underline-offset-2"
+                >
+                  Thử tải lại
+                </button>
+              </div>
+            )}
+            {filteredThreads.length === 0 && !threadsError ? (
               <div className="p-6 text-center text-xs text-slate-500">
                 Chưa có cuộc trò chuyện nào. Bấm{" "}
                 <strong>Test tin nhắn đến</strong> ở trên hoặc kết nối
                 Messenger / WhatsApp / Zalo OA trong mục Settings.
               </div>
-            ) : (
+            ) : filteredThreads.length > 0 ? (
               filteredThreads.map((t) => {
                 const active = t.id === selectedThreadId;
                 const displayName = t.candidate?.full_name ?? "Ứng viên mới";
@@ -680,7 +724,7 @@ export function ConsultantInboxClient() {
                   </button>
                 );
               })
-            )}
+            ) : null}
           </div>
         </aside>
 
@@ -731,7 +775,7 @@ export function ConsultantInboxClient() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={aiDrafting || busyAction}
+                    disabled={aiDrafting || busyAction || loadingDetail || !activeThread}
                     onClick={() => void handleAiSuggestReply()}
                     className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 ring-1 ring-teal-200 transition hover:bg-teal-100 disabled:opacity-50"
                   >
@@ -760,6 +804,20 @@ export function ConsultantInboxClient() {
                   <p className="py-10 text-center text-xs text-slate-400">
                     Đang tải đoạn chat…
                   </p>
+                ) : detailError ? (
+                  <div
+                    role="alert"
+                    className="mx-auto my-10 max-w-md rounded-lg border border-rose-200 bg-rose-50 p-4 text-center text-xs text-rose-800"
+                  >
+                    <p>{detailError}</p>
+                    <button
+                      type="button"
+                      onClick={() => void loadThreadDetail(selectedThreadId)}
+                      className="mt-3 font-semibold underline underline-offset-2"
+                    >
+                      Thử tải lại đoạn chat
+                    </button>
+                  </div>
                 ) : messages.length === 0 ? (
                   <p className="py-10 text-center text-xs text-slate-400">
                     Chưa có tin nhắn nào trong đoạn chat này.
@@ -891,6 +949,7 @@ export function ConsultantInboxClient() {
                   <select
                     value={targetLang}
                     onChange={(e) => setTargetLang(e.target.value)}
+                    disabled={loadingDetail || !activeThread}
                     aria-label="Chọn ngôn ngữ ứng viên"
                     className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-semibold text-slate-700 focus:border-teal-500 focus:outline-none"
                   >
@@ -915,12 +974,19 @@ export function ConsultantInboxClient() {
                         }
                       }
                     }}
+                    disabled={loadingDetail || !activeThread || Boolean(detailError)}
                     placeholder="Nhập tin nhắn bằng Tiếng Việt... (Nhấn Enter để AI dịch sang ngôn ngữ ứng viên)"
                     className="flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:bg-white focus:outline-none"
                   />
                   <button
                     type="submit"
-                    disabled={busyAction || !staffReplyVi.trim()}
+                    disabled={
+                      busyAction ||
+                      loadingDetail ||
+                      !activeThread ||
+                      Boolean(detailError) ||
+                      !staffReplyVi.trim()
+                    }
                     className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-teal-600 px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-teal-700 disabled:opacity-40"
                   >
                     {busyAction ? (

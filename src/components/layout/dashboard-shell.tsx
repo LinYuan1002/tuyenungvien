@@ -170,39 +170,60 @@ export function DashboardShell({
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-800">
-              Hệ thống kết nối
+              Cấu hình dịch vụ
             </span>
             <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-700 uppercase">
               {environment}
             </span>
           </div>
           <div className="mt-2.5 flex items-center gap-3 text-[11px] text-slate-600">
-            <span className="inline-flex items-center gap-1">
+            <span
+              className="inline-flex items-center gap-1"
+              title={integrations.supabase ? "Đã cấu hình" : "Chưa cấu hình"}
+            >
               <span
                 className={cn(
                   "h-2 w-2 rounded-full",
                   integrations.supabase ? "bg-teal-500" : "bg-amber-400"
                 )}
+                aria-hidden="true"
               />
               Supabase
+              <span className="sr-only">
+                {integrations.supabase ? "đã cấu hình" : "chưa cấu hình"}
+              </span>
             </span>
-            <span className="inline-flex items-center gap-1">
+            <span
+              className="inline-flex items-center gap-1"
+              title={integrations.gemini ? "Đã cấu hình" : "Chưa cấu hình"}
+            >
               <span
                 className={cn(
                   "h-2 w-2 rounded-full",
                   integrations.gemini ? "bg-teal-500" : "bg-amber-400"
                 )}
+                aria-hidden="true"
               />
               Gemini
+              <span className="sr-only">
+                {integrations.gemini ? "đã cấu hình" : "chưa cấu hình"}
+              </span>
             </span>
-            <span className="inline-flex items-center gap-1">
+            <span
+              className="inline-flex items-center gap-1"
+              title={integrations.n8n ? "Đã cấu hình" : "Chưa cấu hình"}
+            >
               <span
                 className={cn(
                   "h-2 w-2 rounded-full",
                   integrations.n8n ? "bg-teal-500" : "bg-slate-300"
                 )}
+                aria-hidden="true"
               />
               n8n
+              <span className="sr-only">
+                {integrations.n8n ? "đã cấu hình" : "chưa cấu hình"}
+              </span>
             </span>
           </div>
         </div>
@@ -253,7 +274,8 @@ export function DashboardShell({
                 type="search"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Tìm ứng viên, mã hồ sơ, đơn tuyển..."
+                aria-label="Tìm ứng viên"
+                placeholder="Tìm ứng viên theo tên hoặc mã hồ sơ..."
                 className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-sm text-slate-800 placeholder:text-slate-400 transition-colors focus:border-teal-500 focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:outline-none"
               />
             </form>
