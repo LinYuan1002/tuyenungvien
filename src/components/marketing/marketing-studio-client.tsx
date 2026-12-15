@@ -254,24 +254,43 @@ export function MarketingStudioClient({
         }),
       });
 
-      const json = (await res.json()) as {
-        ok: boolean;
+      const rawText = await res.text();
+      let json: {
+        ok?: boolean;
         data?: { dataUrl: string; model: string };
         error?: { message?: string; hint?: string };
-      };
+      } | null = null;
+      try {
+        json = JSON.parse(rawText);
+      } catch {
+        json = null;
+      }
 
-      if (!res.ok || !json.ok || !json.data) {
+      if (!res.ok || !json?.ok || !json?.data) {
+        if (!json) {
+          setImageError(
+            res.status === 504
+              ? "Máy chủ xử lý quá thời gian (HTTP 504 Timeout). Vui lòng thử lại hoặc dùng nút Copy Prompt → Mở Gemini Web."
+              : `Máy chủ trả về lỗi HTTP ${res.status}.`
+          );
+          return;
+        }
         const detail = [json.error?.message, json.error?.hint]
           .filter(Boolean)
           .join(" — ");
-        setImageError(detail || "Không thể tạo ảnh bằng Gemini API.");
+        setImageError(detail || `Không thể tạo ảnh bằng Gemini API (HTTP ${res.status}).`);
         return;
       }
 
       setImageDataUrl(json.data.dataUrl);
       setImageModelUsed(json.data.model);
-    } catch {
-      setImageError("Lỗi kết nối khi gọi Gemini Image API.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      setImageError(
+        msg
+          ? `Lỗi kết nối khi gọi Gemini Image API: ${msg}`
+          : "Lỗi kết nối khi gọi Gemini Image API."
+      );
     } finally {
       setGeneratingImage(false);
     }

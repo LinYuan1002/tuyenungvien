@@ -249,7 +249,6 @@ export type ImageAspectRatio = "1:1" | "4:5" | "9:16" | "16:9";
 export const MARKETING_IMAGE_MODELS = [
   "gemini-nano-banana-2.1",
   "gemini-3.1-flash-lite-image",
-  "gemini-nano-banana-3",
 ] as const;
 
 export function buildImageInteractionRequest(options: {
@@ -264,7 +263,6 @@ export function buildImageInteractionRequest(options: {
       type: "image" as const,
       aspect_ratio: options.aspectRatio,
     },
-    store: false,
   };
 }
 
@@ -287,12 +285,25 @@ export async function generateMarketingImage(
 
   let usedModel: string = MARKETING_IMAGE_MODELS[0];
   let lastError: unknown = null;
+  const startedAt = Date.now();
+  const DEADLINE_MS = 45_000;
 
   try {
     for (const keyItem of keyCandidates) {
-      const client = new GoogleGenAI({ apiKey: keyItem.apiKey });
+      if (Date.now() - startedAt > DEADLINE_MS) {
+        break;
+      }
+
+      const client = new GoogleGenAI({
+        apiKey: keyItem.apiKey,
+        httpOptions: { timeout: 25_000 },
+      });
 
       for (const model of MARKETING_IMAGE_MODELS) {
+        if (Date.now() - startedAt > DEADLINE_MS) {
+          break;
+        }
+
         usedModel = model;
         try {
           const interaction = await client.interactions.create(
@@ -368,13 +379,16 @@ export async function generateMarketingImage(
             throw err;
           }
 
-          // If the key itself is invalid/unauthenticated, break model loop and try next key candidate (if any)
-          const isInvalidKey =
+          // If the key itself is invalid/unauthenticated/free-tier-locked, skip remaining models on this key
+          const shouldSwitchKey =
             msg.includes("api_key_invalid") ||
             msg.includes("api key not valid") ||
             msg.includes("invalid api key") ||
-            msg.includes("unauthenticated");
-          if (isInvalidKey) {
+            msg.includes("unauthenticated") ||
+            msg.includes("permission_denied") ||
+            msg.includes("limit: 0") ||
+            msg.includes("billing");
+          if (shouldSwitchKey) {
             break;
           }
 
