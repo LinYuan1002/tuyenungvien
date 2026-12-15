@@ -57,3 +57,34 @@ test("Marketing-3: Gemini error classifier redacts raw API keys and distinguishe
   assert.match(geminiSrc, /INVALID_REQUEST/);
   assert.match(geminiSrc, /SAFETY_BLOCKED/);
 });
+
+test("Marketing-4: Marketing imagePrompt instructions include job order details while preserving anti-hallucination rules", async () => {
+  const { buildMarketingContentSystemPrompt, buildMarketingContentUserPrompt } =
+    await import("../../src/modules/marketing/prompts.ts");
+
+  const sys = buildMarketingContentSystemPrompt();
+  assert.match(sys, /Mã đơn hàng/);
+  assert.match(sys, /CHỈ KHI dữ liệu đầu vào có cung cấp/);
+
+  const user = buildMarketingContentUserPrompt({
+    language: "id",
+    platform: "facebook",
+    tone: "friendly",
+    jobOrder: {
+      order_code: "TBINDOG160",
+      title: "Kaigo",
+      tokutei_sector: "kaigo",
+      prefecture: "Hokkaido",
+      required_jlpt: "N4",
+      accept_jft_basic: true,
+      preferred_gender: "male",
+      headcount: 5,
+      base_salary_jpy: 195000,
+    },
+  });
+
+  assert.match(user, /YÊU CẦU RIÊNG CHO "imagePrompt"/);
+  assert.match(user, /TBINDOG160/);
+  assert.match(user, /Hokkaido/);
+  assert.match(user, /195,000/);
+});

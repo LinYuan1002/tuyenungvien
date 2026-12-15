@@ -69,7 +69,7 @@ export function buildMarketingContentSystemPrompt(): string {
     '   - "hashtags": string[] (6-10 hashtag không chứa khoảng trắng, bắt đầu bằng #)',
     '   - "callToAction": string (câu kêu gọi hành động nhắn tin tư vấn)',
     '   - "vietnameseSummary": string (bản dịch / tóm tắt nội dung bài đăng bằng Tiếng Việt để quản trị viên kiểm duyệt trước khi đăng)',
-    '   - "imagePrompt": string (prompt tiếng Anh chi tiết để tạo ảnh poster/banner tuyển dụng hiện đại, sạch sẽ, ánh sáng tự nhiên tại Nhật Bản — KHÔNG chứa chữ nhỏ khó đọc, KHÔNG chứa watermark)',
+    '   - "imagePrompt": string (prompt tiếng Anh chi tiết để thiết kế poster/banner tuyển dụng hiện đại, chuyên nghiệp tại Nhật Bản — BẮT BUỘC có bố cục hiển thị rõ ràng, sắc nét các thông tin đơn hàng dưới dạng thẻ/badge dễ đọc bằng đúng ngôn ngữ bài đăng mục tiêu: Mã đơn hàng, Ngành nghề, Tỉnh Nhật Bản, Số lượng & Giới tính, Yêu cầu tiếng Nhật JLPT/JFT-Basic, và Mức lương CHỈ KHI dữ liệu đầu vào có cung cấp; không bịa số liệu, không cam kết đậu visa 100%, không watermark)',
     '   - "videoPrompt": string (prompt tiếng Anh chi tiết cho video ngắn 8-10 giây phong cách quảng cáo tuyển dụng chuyên nghiệp tại Nhật Bản, chuyển động camera mượt mà, ánh sáng chân thực)',
     '   - "storyboard": Array<{ "second": string, "visual": string, "voiceover": string }> (3-4 phân cảnh ngắn cho video Reels/TikTok)',
   ].join("\n");
@@ -115,6 +115,11 @@ export function buildMarketingContentUserPrompt(
     if (j.deadline_at) {
       lines.push(`- Hạn nộp hồ sơ: ${j.deadline_at}`);
     }
+
+    lines.push(
+      "",
+      `YÊU CẦU RIÊNG CHO "imagePrompt": Hãy viết prompt tiếng Anh mô tả poster tuyển dụng hiện đại (nền ảnh người lao động/môi trường làm việc Nhật Bản sạch đẹp + bảng/thẻ thông tin thiết kế gọn gàng, chữ to rõ nét) và liệt kê chính xác các dòng chữ cần hiển thị trên ảnh bằng ${LANGUAGE_LABELS[req.language]} gồm: Mã đơn ${j.order_code}, Ngành ${j.sub_sector || j.title}, Địa điểm ${j.prefecture}, Tuyển ${j.headcount} (${formatGenderText(j.preferred_gender)}), Tiếng Nhật ${langReq}${j.base_salary_jpy ? `, Lương ¥${j.base_salary_jpy.toLocaleString("en-US")}/tháng` : ""}.`
+    );
   } else if (req.customTopic) {
     lines.push("", `CHỦ ĐỀ BÀI ĐĂNG TỰ DO: ${req.customTopic}`);
   }
