@@ -132,6 +132,9 @@ export async function runCustomProviderText(options: {
       apiKey: options.apiKey,
       httpOptions: { timeout: 35_000 },
     });
+    const supportsLowThinking =
+      options.modelName.startsWith("gemini-4-") ||
+      options.modelName.startsWith("gemini-3.5-");
     const interaction = await client.interactions.create({
       model: options.modelName,
       ...(options.systemInstruction
@@ -139,6 +142,9 @@ export async function runCustomProviderText(options: {
         : {}),
       ...(options.responseFormat
         ? { response_format: options.responseFormat }
+        : {}),
+      ...(supportsLowThinking
+        ? { generation_config: { thinking_level: "low" } }
         : {}),
       input: options.input,
       store: false,

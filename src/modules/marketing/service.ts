@@ -236,25 +236,39 @@ export async function generateMarketingContent(
     }
   }
 
-  const client = getGeminiClient();
   const primaryModel = getGeminiModel();
   const candidates = Array.from(
     new Set([primaryModel, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
   );
 
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const client = apiKey
+    ? new GoogleGenAI({ apiKey, httpOptions: { timeout: 22_000 } })
+    : getGeminiClient();
+
   let usedModel = primaryModel;
   let lastError: unknown = null;
+  const startedAt = Date.now();
+  const DEADLINE_MS = 45_000;
 
   try {
     for (const model of candidates) {
+      if (Date.now() - startedAt > DEADLINE_MS) {
+        break;
+      }
       usedModel = model;
       try {
+        const supportsLowThinking =
+          model.startsWith("gemini-4-") || model.startsWith("gemini-3.5-");
         const interaction = await client.interactions.create({
           model,
           system_instruction: systemInstruction,
           input: userPrompt,
           response_format:
             MARKETING_CONTENT_RESPONSE_FORMAT as unknown as Record<string, unknown>,
+          ...(supportsLowThinking
+            ? { generation_config: { thinking_level: "low" } }
+            : {}),
           store: false,
         });
 
@@ -269,7 +283,9 @@ export async function generateMarketingContent(
           msg.includes("quota") ||
           msg.includes("high demand") ||
           msg.includes("service_unavailable") ||
-          msg.includes("unusable");
+          msg.includes("unusable") ||
+          msg.includes("timeout") ||
+          msg.includes("abort");
         if (!retryable) {
           throw err;
         }
