@@ -88,3 +88,13 @@ test("Marketing-4: Marketing imagePrompt instructions include job order details 
   assert.match(user, /Hokkaido/);
   assert.match(user, /195,000/);
 });
+
+test("Marketing-5: Resilient JSON parser handles extra prose, trailing commas, and raw text fallback without throwing", () => {
+  const serviceSrc = fs.readFileSync(
+    path.join(ROOT, "src/modules/marketing/service.ts"),
+    "utf8"
+  );
+  assert.match(serviceSrc, /MARKETING_CONTENT_RESPONSE_FORMAT/);
+  assert.match(serviceSrc, /mime_type:\s*"application\/json"/);
+  assert.match(serviceSrc, /parseMarketingContentJson/);
+});

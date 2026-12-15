@@ -194,8 +194,9 @@ export function MarketingStudioClient({
         }),
       });
 
-      const json = (await res.json()) as {
-        ok: boolean;
+      const rawText = await res.text();
+      let json: {
+        ok?: boolean;
         data?: {
           headline: string;
           caption: string;
@@ -206,13 +207,27 @@ export function MarketingStudioClient({
           videoPrompt: string;
           storyboard: StoryboardScene[];
         };
-        error?: { message?: string };
-      };
+        error?: { message?: string; hint?: string };
+      } | null = null;
+      try {
+        json = JSON.parse(rawText);
+      } catch {
+        json = null;
+      }
 
-      if (!res.ok || !json.ok || !json.data) {
-        setContentError(
-          json.error?.message ?? "Không thể tạo nội dung lúc này."
-        );
+      if (!res.ok || !json?.ok || !json?.data) {
+        if (!json) {
+          setContentError(
+            res.status === 504
+              ? "Máy chủ tạo nội dung quá thời gian (HTTP 504 Timeout). Vui lòng thử lại."
+              : `Máy chủ trả về lỗi HTTP ${res.status}.`
+          );
+          return;
+        }
+        const detail = [json.error?.message, json.error?.hint]
+          .filter(Boolean)
+          .join(" — ");
+        setContentError(detail || `Không thể tạo nội dung lúc này (HTTP ${res.status}).`);
         return;
       }
 
@@ -229,8 +244,13 @@ export function MarketingStudioClient({
       setVideoPrompt(json.data.videoPrompt);
       setStoryboard(json.data.storyboard ?? []);
       setActiveTab("content");
-    } catch {
-      setContentError("Lỗi kết nối khi gọi Gemini tạo nội dung.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      setContentError(
+        msg
+          ? `Lỗi kết nối khi gọi Gemini tạo nội dung: ${msg}`
+          : "Lỗi kết nối khi gọi Gemini tạo nội dung."
+      );
     } finally {
       setGeneratingContent(false);
     }

@@ -125,13 +125,20 @@ export async function runCustomProviderText(options: {
   modelName: string;
   systemInstruction?: string;
   input: string;
+  responseFormat?: Record<string, unknown>;
 }): Promise<{ text: string; model: string }> {
   if (options.provider === "gemini") {
-    const client = new GoogleGenAI({ apiKey: options.apiKey });
+    const client = new GoogleGenAI({
+      apiKey: options.apiKey,
+      httpOptions: { timeout: 35_000 },
+    });
     const interaction = await client.interactions.create({
       model: options.modelName,
       ...(options.systemInstruction
         ? { system_instruction: options.systemInstruction }
+        : {}),
+      ...(options.responseFormat
+        ? { response_format: options.responseFormat }
         : {}),
       input: options.input,
       store: false,

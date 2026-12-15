@@ -72,6 +72,118 @@ function stripJsonFences(raw: string): string {
   return trimmed;
 }
 
+const MARKETING_CONTENT_RESPONSE_FORMAT = {
+  type: "text",
+  mime_type: "application/json",
+  schema: {
+    type: "object",
+    properties: {
+      headline: { type: "string" },
+      caption: { type: "string" },
+      hashtags: { type: "array", items: { type: "string" } },
+      callToAction: { type: "string" },
+      vietnameseSummary: { type: "string" },
+      imagePrompt: { type: "string" },
+      videoPrompt: { type: "string" },
+      storyboard: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            second: { type: "string" },
+            visual: { type: "string" },
+            voiceover: { type: "string" },
+          },
+          required: ["second", "visual", "voiceover"],
+        },
+      },
+    },
+    required: [
+      "headline",
+      "caption",
+      "hashtags",
+      "callToAction",
+      "vietnameseSummary",
+      "imagePrompt",
+      "videoPrompt",
+      "storyboard",
+    ],
+  },
+} as const;
+
+export function parseMarketingContentJson(
+  rawText: string,
+  model: string
+): GeneratedMarketingContent {
+  const cleaned = stripJsonFences(rawText);
+  let parsed: Partial<GeneratedMarketingContent> = {};
+
+  const candidatesToTry = [cleaned];
+  const braceMatch = cleaned.match(/\{[\s\S]*\}/);
+  if (braceMatch && braceMatch[0] !== cleaned) {
+    candidatesToTry.push(braceMatch[0]);
+  }
+
+  for (const candidate of candidatesToTry) {
+    try {
+      const normalized = candidate.replace(/,\s*([}\]])/g, "$1");
+      const obj = JSON.parse(normalized);
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+        parsed = obj as Partial<GeneratedMarketingContent>;
+        break;
+      }
+    } catch {
+      // Try next candidate or fall back cleanly to raw text
+    }
+  }
+
+  return {
+    headline:
+      typeof parsed.headline === "string" && parsed.headline.trim()
+        ? parsed.headline.trim()
+        : "Cơ hội việc làm tại Nhật Bản",
+    caption:
+      typeof parsed.caption === "string" && parsed.caption.trim()
+        ? parsed.caption.trim()
+        : rawText.trim() || "Cơ hội việc làm Tokutei Ginou tại Nhật Bản.",
+    hashtags: Array.isArray(parsed.hashtags)
+      ? parsed.hashtags
+          .filter((h): h is string => typeof h === "string" && h.trim().length > 0)
+          .map((h) => (h.startsWith("#") ? h.trim() : `#${h.trim()}`))
+      : ["#TokuteiGinou", "#KerjaDiJepang", "#RecruitmentOS"],
+    callToAction:
+      typeof parsed.callToAction === "string" && parsed.callToAction.trim()
+        ? parsed.callToAction.trim()
+        : "Nhắn tin ngay để được tư vấn miễn phí!",
+    vietnameseSummary:
+      typeof parsed.vietnameseSummary === "string" &&
+      parsed.vietnameseSummary.trim()
+        ? parsed.vietnameseSummary.trim()
+        : "Nội dung tuyển dụng chuẩn hóa theo đơn hàng.",
+    imagePrompt:
+      typeof parsed.imagePrompt === "string" && parsed.imagePrompt.trim()
+        ? parsed.imagePrompt.trim()
+        : "Clean modern recruitment poster in Japan, bright natural daylight, smiling skilled workers in modern Japanese workplace, structured info badge layout, high resolution photography, no watermark",
+    videoPrompt:
+      typeof parsed.videoPrompt === "string" && parsed.videoPrompt.trim()
+        ? parsed.videoPrompt.trim()
+        : "Cinematic vertical 9:16 recruitment video in Japan, smooth camera motion showing modern workplace and clean Japanese cityscape in bright morning sunlight",
+    storyboard: Array.isArray(parsed.storyboard)
+      ? parsed.storyboard
+          .filter(
+            (s): s is { second: string; visual: string; voiceover: string } =>
+              Boolean(s && typeof s.second === "string" && typeof s.visual === "string")
+          )
+          .map((s) => ({
+            second: s.second,
+            visual: s.visual,
+            voiceover: typeof s.voiceover === "string" ? s.voiceover : "",
+          }))
+      : [],
+    model,
+  };
+}
+
 export async function generateMarketingContent(
   req: MarketingContentRequest,
   userContext?: { supabase: SupabaseClient; userId: string }
@@ -90,66 +202,37 @@ export async function generateMarketingContent(
       userContext.userId
     );
     if (resolved && resolved.source === "user_custom") {
-      const customRes = await runCustomProviderText({
-        provider: resolved.provider,
-        apiKey: resolved.apiKey,
-        modelName: resolved.modelName,
-        systemInstruction,
-        input: userPrompt,
-      });
-      const cleaned = stripJsonFences(customRes.text);
-      const parsed = JSON.parse(cleaned) as Partial<GeneratedMarketingContent>;
-      return {
-        headline:
-          typeof parsed.headline === "string" && parsed.headline.trim()
-            ? parsed.headline.trim()
-            : "Cơ hội việc làm tại Nhật Bản",
-        caption:
-          typeof parsed.caption === "string" && parsed.caption.trim()
-            ? parsed.caption.trim()
-            : customRes.text,
-        hashtags: Array.isArray(parsed.hashtags)
-          ? parsed.hashtags
-              .filter(
-                (h): h is string => typeof h === "string" && h.trim().length > 0
-              )
-              .map((h) => (h.startsWith("#") ? h.trim() : `#${h.trim()}`))
-          : ["#TokuteiGinou", "#KerjaDiJepang", "#RecruitmentOS"],
-        callToAction:
-          typeof parsed.callToAction === "string" && parsed.callToAction.trim()
-            ? parsed.callToAction.trim()
-            : "Nhắn tin ngay để được tư vấn miễn phí!",
-        vietnameseSummary:
-          typeof parsed.vietnameseSummary === "string" &&
-          parsed.vietnameseSummary.trim()
-            ? parsed.vietnameseSummary.trim()
-            : "Nội dung tuyển dụng chuẩn hóa theo đơn hàng.",
-        imagePrompt:
-          typeof parsed.imagePrompt === "string" && parsed.imagePrompt.trim()
-            ? parsed.imagePrompt.trim()
-            : "Clean modern recruitment visual in Japan, bright natural daylight, smiling skilled workers in modern Japanese workplace, high resolution photography, no text overlay",
-        videoPrompt:
-          typeof parsed.videoPrompt === "string" && parsed.videoPrompt.trim()
-            ? parsed.videoPrompt.trim()
-            : "Cinematic vertical 9:16 recruitment video in Japan, smooth camera motion showing modern workplace and clean Japanese cityscape in bright morning sunlight",
-        storyboard: Array.isArray(parsed.storyboard)
-          ? parsed.storyboard
-              .filter(
-                (s): s is { second: string; visual: string; voiceover: string } =>
-                  Boolean(
-                    s &&
-                      typeof s.second === "string" &&
-                      typeof s.visual === "string"
-                  )
-              )
-              .map((s) => ({
-                second: s.second,
-                visual: s.visual,
-                voiceover: typeof s.voiceover === "string" ? s.voiceover : "",
-              }))
-          : [],
-        model: `${resolved.provider}:${customRes.model}`,
-      };
+      try {
+        const customRes = await runCustomProviderText({
+          provider: resolved.provider,
+          apiKey: resolved.apiKey,
+          modelName: resolved.modelName,
+          systemInstruction,
+          input: userPrompt,
+          responseFormat:
+            resolved.provider === "gemini"
+              ? (MARKETING_CONTENT_RESPONSE_FORMAT as unknown as Record<string, unknown>)
+              : undefined,
+        });
+        return parseMarketingContentJson(
+          customRes.text,
+          `${resolved.provider}:${customRes.model}`
+        );
+      } catch (err) {
+        if (resolved.provider === "gemini") {
+          throw classifyGeminiError(err, resolved.modelName);
+        }
+        throw new GeminiServiceError({
+          code: "UNKNOWN_ERROR",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Không thể tạo nội dung từ nhà cung cấp AI cá nhân.",
+          httpStatus: 502,
+          hint: "Kiểm tra lại API Key / Model cá nhân trong Settings → API Key AI.",
+          cause: err,
+        });
+      }
     }
   }
 
@@ -170,58 +253,13 @@ export async function generateMarketingContent(
           model,
           system_instruction: systemInstruction,
           input: userPrompt,
+          response_format:
+            MARKETING_CONTENT_RESPONSE_FORMAT as unknown as Record<string, unknown>,
           store: false,
         });
 
         const rawText = (interaction.output_text ?? "").trim();
-        const cleaned = stripJsonFences(rawText);
-        const parsed = JSON.parse(cleaned) as Partial<GeneratedMarketingContent>;
-
-        return {
-          headline:
-            typeof parsed.headline === "string" && parsed.headline.trim()
-              ? parsed.headline.trim()
-              : "Cơ hội việc làm tại Nhật Bản",
-          caption:
-            typeof parsed.caption === "string" && parsed.caption.trim()
-              ? parsed.caption.trim()
-              : rawText,
-          hashtags: Array.isArray(parsed.hashtags)
-            ? parsed.hashtags
-                .filter((h): h is string => typeof h === "string" && h.trim().length > 0)
-                .map((h) => (h.startsWith("#") ? h.trim() : `#${h.trim()}`))
-            : ["#TokuteiGinou", "#KerjaDiJepang", "#RecruitmentOS"],
-          callToAction:
-            typeof parsed.callToAction === "string" && parsed.callToAction.trim()
-              ? parsed.callToAction.trim()
-              : "Nhắn tin ngay để được tư vấn miễn phí!",
-          vietnameseSummary:
-            typeof parsed.vietnameseSummary === "string" &&
-            parsed.vietnameseSummary.trim()
-              ? parsed.vietnameseSummary.trim()
-              : "Nội dung tuyển dụng chuẩn hóa theo đơn hàng.",
-          imagePrompt:
-            typeof parsed.imagePrompt === "string" && parsed.imagePrompt.trim()
-              ? parsed.imagePrompt.trim()
-              : "Clean modern recruitment visual in Japan, bright natural daylight, smiling skilled workers in modern Japanese workplace, high resolution photography, no text overlay",
-          videoPrompt:
-            typeof parsed.videoPrompt === "string" && parsed.videoPrompt.trim()
-              ? parsed.videoPrompt.trim()
-              : "Cinematic vertical 9:16 recruitment video in Japan, smooth camera motion showing modern workplace and clean Japanese cityscape in bright morning sunlight",
-          storyboard: Array.isArray(parsed.storyboard)
-            ? parsed.storyboard
-                .filter(
-                  (s): s is { second: string; visual: string; voiceover: string } =>
-                    Boolean(s && typeof s.second === "string" && typeof s.visual === "string")
-                )
-                .map((s) => ({
-                  second: s.second,
-                  visual: s.visual,
-                  voiceover: typeof s.voiceover === "string" ? s.voiceover : "",
-                }))
-            : [],
-          model,
-        };
+        return parseMarketingContentJson(rawText, model);
       } catch (err) {
         lastError = err;
         const msg = err instanceof Error ? err.message.toLowerCase() : "";

@@ -14,7 +14,7 @@ const contentRequestSchema = z
     language: z.enum(["id", "vi", "ja"]).default("id"),
     platform: z.enum(["facebook", "instagram", "tiktok"]).default("facebook"),
     tone: z.enum(["friendly", "urgent", "professional"]).default("friendly"),
-    extraNotes: z.string().trim().max(500).optional().nullable(),
+    extraNotes: z.string().trim().max(1500).optional().nullable(),
   })
   .refine((d) => Boolean(d.jobOrderId || d.customTopic?.trim()), {
     message: "Vui lòng chọn một đơn hàng (Job Order) hoặc nhập chủ đề bài đăng.",
