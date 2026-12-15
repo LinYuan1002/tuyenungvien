@@ -261,9 +261,10 @@ export function MarketingStudioClient({
       };
 
       if (!res.ok || !json.ok || !json.data) {
-        setImageError(
-          json.error?.message ?? "Không thể tạo ảnh bằng Gemini API."
-        );
+        const detail = [json.error?.message, json.error?.hint]
+          .filter(Boolean)
+          .join(" — ");
+        setImageError(detail || "Không thể tạo ảnh bằng Gemini API.");
         return;
       }
 
@@ -305,14 +306,15 @@ export function MarketingStudioClient({
       const json = (await res.json()) as {
         ok: boolean;
         data?: { interactionId: string; status: string };
-        error?: { message?: string };
+        error?: { message?: string; hint?: string };
       };
 
       if (!res.ok || !json.ok || !json.data?.interactionId) {
         setVideoStatus(null);
-        setVideoError(
-          json.error?.message ?? "Không thể khởi chạy tạo video AI."
-        );
+        const detail = [json.error?.message, json.error?.hint]
+          .filter(Boolean)
+          .join(" — ");
+        setVideoError(detail || "Không thể khởi chạy tạo video AI.");
         return;
       }
 

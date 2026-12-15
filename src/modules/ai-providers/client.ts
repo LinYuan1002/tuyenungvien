@@ -13,6 +13,71 @@ export interface ResolvedAiProvider {
   apiKey: string;
 }
 
+export interface ResolvedGeminiKeyCandidate {
+  source: "user_custom" | "system_default";
+  label: string;
+  apiKey: string;
+}
+
+/**
+ * Resolves ordered Gemini API keys for native multimodal endpoints (Nano Banana Image & Omni Video).
+ * Honors the signed-in user's active Gemini BYOK key(s) in `user_ai_connections` first
+ * (even when their default text provider is OpenRouter), then falls back to server `GEMINI_API_KEY`.
+ */
+export async function resolveGeminiApiKeys(userContext?: {
+  supabase: SupabaseClient;
+  userId: string;
+}): Promise<ResolvedGeminiKeyCandidate[]> {
+  const results: ResolvedGeminiKeyCandidate[] = [];
+  const seenKeys = new Set<string>();
+
+  if (userContext?.supabase && userContext.userId) {
+    try {
+      const { data, error } = await userContext.supabase
+        .from("user_ai_connections")
+        .select("label, encrypted_api_key, is_default")
+        .eq("user_id", userContext.userId)
+        .eq("provider", "gemini")
+        .eq("is_active", true)
+        .order("is_default", { ascending: false })
+        .order("updated_at", { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        for (const row of data) {
+          if (!row?.encrypted_api_key) continue;
+          try {
+            const decrypted = decryptApiKey(row.encrypted_api_key as string).trim();
+            if (decrypted && !seenKeys.has(decrypted)) {
+              seenKeys.add(decrypted);
+              results.push({
+                source: "user_custom",
+                label: (row.label as string) || "Gemini cá nhân",
+                apiKey: decrypted,
+              });
+            }
+          } catch {
+            // Skip undecryptable key row and continue to next candidate
+          }
+        }
+      }
+    } catch {
+      // Table may not be migrated yet -> safely continue to system GEMINI_API_KEY
+    }
+  }
+
+  const systemKey = process.env.GEMINI_API_KEY?.trim();
+  if (systemKey && systemKey !== "your-gemini-api-key" && !seenKeys.has(systemKey)) {
+    seenKeys.add(systemKey);
+    results.push({
+      source: "system_default",
+      label: "Gemini hệ thống",
+      apiKey: systemKey,
+    });
+  }
+
+  return results;
+}
+
 export async function resolveUserAiProvider(
   supabase: SupabaseClient,
   userId: string

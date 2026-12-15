@@ -19,7 +19,12 @@ const videoRequestSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    await requireRole(["SUPER_ADMIN", "ADMIN", "RECRUITER", "CONSULTANT"]);
+    const ctx = await requireRole([
+      "SUPER_ADMIN",
+      "ADMIN",
+      "RECRUITER",
+      "CONSULTANT",
+    ]);
 
     const body = await request.json().catch(() => null);
     const parsed = videoRequestSchema.safeParse(body);
@@ -38,7 +43,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const started = await startMarketingVideo(parsed.data);
+    const started = await startMarketingVideo(parsed.data, {
+      supabase: ctx.supabase,
+      userId: ctx.user.id,
+    });
     return NextResponse.json({ ok: true, data: started }, { status: 202 });
   } catch (error) {
     if (error instanceof AuthError) return authErrorToResponse(error);

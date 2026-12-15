@@ -10,11 +10,13 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function MarketingPage() {
-  const [jobsResult, authCtx, integrations] = await Promise.all([
+  const [jobsResult, authCtx] = await Promise.all([
     fetchJobOrders(),
     requireAuth().catch(() => null),
-    getMarketingIntegrationFlags(),
   ]);
+  const integrations = await getMarketingIntegrationFlags(
+    authCtx ? { supabase: authCtx.supabase, userId: authCtx.user.id } : undefined
+  );
 
   const role = authCtx?.role ?? "VIEWER";
   const canGenerate = [

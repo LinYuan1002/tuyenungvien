@@ -1,11 +1,14 @@
 import "server-only";
+import { GoogleGenAI } from "@google/genai";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   classifyGeminiError,
+  GeminiServiceError,
   getGeminiClient,
   getGeminiModel,
 } from "@/lib/ai/gemini";
 import {
+  resolveGeminiApiKeys,
   resolveUserAiProvider,
   runCustomProviderText,
 } from "@/modules/ai-providers/client";
@@ -243,76 +246,140 @@ export async function generateMarketingContent(
 
 export type ImageAspectRatio = "1:1" | "4:5" | "9:16" | "16:9";
 
-export async function generateMarketingImage(options: {
+export const MARKETING_IMAGE_MODELS = [
+  "gemini-nano-banana-2.1",
+  "gemini-3.1-flash-lite-image",
+  "gemini-nano-banana-3",
+] as const;
+
+export function buildImageInteractionRequest(options: {
+  model: string;
   prompt: string;
   aspectRatio: ImageAspectRatio;
-}): Promise<GeneratedMarketingImage> {
-  const client = getGeminiClient();
-  const candidates = [
-    "gemini-nano-banana-2.1",
-    "gemini-3.1-flash-lite-image",
-  ] as const;
+}) {
+  return {
+    model: options.model,
+    input: options.prompt,
+    response_format: {
+      type: "image" as const,
+      aspect_ratio: options.aspectRatio,
+    },
+    store: false,
+  };
+}
 
-  let usedModel: string = candidates[0];
+export async function generateMarketingImage(
+  options: {
+    prompt: string;
+    aspectRatio: ImageAspectRatio;
+  },
+  userContext?: { supabase: SupabaseClient; userId: string }
+): Promise<GeneratedMarketingImage> {
+  const keyCandidates = await resolveGeminiApiKeys(userContext);
+  if (keyCandidates.length === 0) {
+    throw new GeminiServiceError({
+      code: "MISSING_API_KEY",
+      message: "Chưa cấu hình GEMINI_API_KEY trên server hoặc trong mục Settings.",
+      httpStatus: 503,
+      hint: "Vào mục Settings → API Key AI cá nhân để thêm Google Gemini API Key, hoặc cấu hình GEMINI_API_KEY trên Vercel.",
+    });
+  }
+
+  let usedModel: string = MARKETING_IMAGE_MODELS[0];
   let lastError: unknown = null;
 
   try {
-    for (const model of candidates) {
-      usedModel = model;
-      try {
-        const interaction = await client.interactions.create({
-          model,
-          response_modalities: ["image"],
-          input: options.prompt,
-          generation_config: {
-            image_config: {
-              aspect_ratio: options.aspectRatio,
-            },
-          },
-          store: false,
-        });
+    for (const keyItem of keyCandidates) {
+      const client = new GoogleGenAI({ apiKey: keyItem.apiKey });
 
-        const img = interaction.output_image;
-        if (img?.data) {
-          const mimeType = img.mime_type || "image/png";
-          return {
-            mimeType,
-            base64: img.data,
-            dataUrl: `data:${mimeType};base64,${img.data}`,
-            model,
-          };
-        }
+      for (const model of MARKETING_IMAGE_MODELS) {
+        usedModel = model;
+        try {
+          const interaction = await client.interactions.create(
+            buildImageInteractionRequest({
+              model,
+              prompt: options.prompt,
+              aspectRatio: options.aspectRatio,
+            })
+          );
 
-        // Fallback: inspect steps directly
-        for (const step of interaction.steps ?? []) {
-          if (step.type === "model_output" && Array.isArray(step.content)) {
-            for (const item of step.content) {
-              if (item.type === "image" && item.data) {
-                const mimeType = item.mime_type || "image/png";
+          const imageBlocks: Array<{
+            data?: string;
+            uri?: string;
+            mime_type?: string;
+          }> = [];
+
+          if (interaction.output_image) {
+            imageBlocks.push(interaction.output_image);
+          }
+
+          for (const step of interaction.steps ?? []) {
+            if (step.type === "model_output" && Array.isArray(step.content)) {
+              for (const item of step.content) {
+                if (item.type === "image") {
+                  imageBlocks.push(item);
+                }
+              }
+            }
+          }
+
+          for (const img of imageBlocks) {
+            const mimeType = img.mime_type || "image/png";
+            if (img.data) {
+              return {
+                mimeType,
+                base64: img.data,
+                dataUrl: `data:${mimeType};base64,${img.data}`,
+                model,
+              };
+            }
+            if (img.uri && img.uri.startsWith("https://")) {
+              const mediaRes = await fetch(img.uri, {
+                headers: { "x-goog-api-key": keyItem.apiKey },
+              });
+              if (mediaRes.ok) {
+                const arrayBuffer = await mediaRes.arrayBuffer();
+                const base64 = Buffer.from(arrayBuffer).toString("base64");
+                const resolvedMime =
+                  mediaRes.headers.get("content-type")?.split(";")[0]?.trim() ||
+                  mimeType;
                 return {
-                  mimeType,
-                  base64: item.data,
-                  dataUrl: `data:${mimeType};base64,${item.data}`,
+                  mimeType: resolvedMime,
+                  base64,
+                  dataUrl: `data:${resolvedMime};base64,${base64}`,
                   model,
                 };
               }
             }
           }
-        }
 
-        throw new Error("Gemini không trả về dữ liệu ảnh.");
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message.toLowerCase() : "";
-        const retryable =
-          msg.includes("429") ||
-          msg.includes("503") ||
-          msg.includes("quota") ||
-          msg.includes("high demand") ||
-          msg.includes("unavailable") ||
-          msg.includes("not found");
-        if (!retryable) {
-          throw err;
+          throw new Error("Gemini không trả về dữ liệu ảnh.");
+        } catch (err) {
+          lastError = err;
+          const msg = err instanceof Error ? err.message.toLowerCase() : "";
+
+          // Stop IMMEDIATELY on safety/policy blocks (prompt itself needs adjustment)
+          const isSafetyBlock =
+            msg.includes("safety") ||
+            msg.includes("prohibited") ||
+            msg.includes("blocked") ||
+            msg.includes("recitation");
+          if (isSafetyBlock) {
+            throw err;
+          }
+
+          // If the key itself is invalid/unauthenticated, break model loop and try next key candidate (if any)
+          const isInvalidKey =
+            msg.includes("api_key_invalid") ||
+            msg.includes("api key not valid") ||
+            msg.includes("invalid api key") ||
+            msg.includes("unauthenticated");
+          if (isInvalidKey) {
+            break;
+          }
+
+          // Otherwise (429 quota/free-tier limit:0, 503 overload, 404 model unavailable, 403 tier permission),
+          // try the next Nano Banana fallback model (e.g. gemini-3.1-flash-lite-image)
         }
       }
     }
@@ -323,97 +390,166 @@ export async function generateMarketingImage(options: {
   }
 }
 
-export async function startMarketingVideo(options: {
-  prompt: string;
-  aspectRatio: "9:16" | "16:9";
-  durationSeconds: number;
-}): Promise<StartedMarketingVideo> {
-  const client = getGeminiClient();
+export async function startMarketingVideo(
+  options: {
+    prompt: string;
+    aspectRatio: "9:16" | "16:9";
+    durationSeconds: number;
+  },
+  userContext?: { supabase: SupabaseClient; userId: string }
+): Promise<StartedMarketingVideo> {
+  const keyCandidates = await resolveGeminiApiKeys(userContext);
+  if (keyCandidates.length === 0) {
+    throw new GeminiServiceError({
+      code: "MISSING_API_KEY",
+      message: "Chưa cấu hình GEMINI_API_KEY trên server hoặc trong mục Settings.",
+      httpStatus: 503,
+      hint: "Vào mục Settings → API Key AI cá nhân để thêm Google Gemini API Key, hoặc cấu hình GEMINI_API_KEY trên Vercel.",
+    });
+  }
+
   const model = "gemini-omni-1.2-flash";
   const duration = `${Math.min(15, Math.max(3, Math.round(options.durationSeconds)))}s`;
+  let lastError: unknown = null;
 
   try {
-    const interaction = await client.interactions.create({
-      model,
-      response_modalities: ["video"],
-      response_format: {
-        type: "video",
-        aspect_ratio: options.aspectRatio,
-        duration,
-        resolution: "720p",
-      },
-      input: options.prompt,
-      background: true,
-      store: true,
-    });
+    for (const keyItem of keyCandidates) {
+      try {
+        const client = new GoogleGenAI({ apiKey: keyItem.apiKey });
+        const interaction = await client.interactions.create({
+          model,
+          response_format: {
+            type: "video",
+            aspect_ratio: options.aspectRatio,
+            duration,
+            resolution: "720p",
+          },
+          input: options.prompt,
+          background: true,
+          store: true,
+        });
 
-    return {
-      interactionId: interaction.id,
-      status: interaction.status ?? "in_progress",
-      model,
-    };
+        return {
+          interactionId: interaction.id,
+          status: interaction.status ?? "in_progress",
+          model,
+        };
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    throw lastError ?? new Error("Không thể khởi chạy tạo video từ Gemini Omni API.");
   } catch (error) {
     throw classifyGeminiError(error, model);
   }
 }
 
 export async function getMarketingVideoStatus(
-  interactionId: string
+  interactionId: string,
+  userContext?: { supabase: SupabaseClient; userId: string }
 ): Promise<MarketingVideoStatus> {
-  const client = getGeminiClient();
+  const keyCandidates = await resolveGeminiApiKeys(userContext);
+  if (keyCandidates.length === 0) {
+    throw new GeminiServiceError({
+      code: "MISSING_API_KEY",
+      message: "Chưa cấu hình GEMINI_API_KEY trên server hoặc trong mục Settings.",
+      httpStatus: 503,
+      hint: "Vào mục Settings → API Key AI cá nhân để thêm Google Gemini API Key.",
+    });
+  }
+
   const model = "gemini-omni-1.2-flash";
+  let lastError: unknown = null;
 
   try {
-    const interaction = await client.interactions.get(interactionId);
-    const status = interaction.status ?? "in_progress";
+    for (const keyItem of keyCandidates) {
+      try {
+        const client = new GoogleGenAI({ apiKey: keyItem.apiKey });
+        const interaction = await client.interactions.get(interactionId);
+        const status = interaction.status ?? "in_progress";
 
-    if (status === "failed" || status === "cancelled") {
-      return {
-        interactionId,
-        status,
-        error: "Quá trình tạo video bị hủy hoặc gặp lỗi từ phía Gemini Omni API.",
-      };
-    }
+        if (status === "failed" || status === "cancelled") {
+          return {
+            interactionId,
+            status,
+            error: "Quá trình tạo video bị hủy hoặc gặp lỗi từ phía Gemini Omni API.",
+          };
+        }
 
-    if (status !== "completed") {
-      return {
-        interactionId,
-        status,
-      };
-    }
+        if (status !== "completed") {
+          return {
+            interactionId,
+            status,
+          };
+        }
 
-    // Extract video output from steps
-    for (const step of interaction.steps ?? []) {
-      if (step.type === "model_output" && Array.isArray(step.content)) {
-        for (const item of step.content) {
-          if (item.type === "video") {
-            const mimeType = item.mime_type || "video/mp4";
-            if (item.data) {
-              return {
-                interactionId,
-                status: "completed",
-                mimeType,
-                videoDataUrl: `data:${mimeType};base64,${item.data}`,
-              };
-            }
-            if (item.uri) {
-              return {
-                interactionId,
-                status: "completed",
-                mimeType,
-                videoUri: item.uri,
-              };
+        const videoBlocks: Array<{
+          data?: string;
+          uri?: string;
+          mime_type?: string;
+        }> = [];
+
+        if (interaction.output_video) {
+          videoBlocks.push(interaction.output_video);
+        }
+
+        for (const step of interaction.steps ?? []) {
+          if (step.type === "model_output" && Array.isArray(step.content)) {
+            for (const item of step.content) {
+              if (item.type === "video") {
+                videoBlocks.push(item);
+              }
             }
           }
         }
+
+        for (const vid of videoBlocks) {
+          const mimeType = vid.mime_type || "video/mp4";
+          if (vid.data) {
+            return {
+              interactionId,
+              status: "completed",
+              mimeType,
+              videoDataUrl: `data:${mimeType};base64,${vid.data}`,
+            };
+          }
+          if (vid.uri) {
+            if (vid.uri.startsWith("https://")) {
+              const mediaRes = await fetch(vid.uri, {
+                headers: { "x-goog-api-key": keyItem.apiKey },
+              });
+              if (mediaRes.ok) {
+                const arrayBuffer = await mediaRes.arrayBuffer();
+                const base64 = Buffer.from(arrayBuffer).toString("base64");
+                return {
+                  interactionId,
+                  status: "completed",
+                  mimeType,
+                  videoDataUrl: `data:${mimeType};base64,${base64}`,
+                };
+              }
+            }
+            return {
+              interactionId,
+              status: "completed",
+              mimeType,
+              videoUri: vid.uri,
+            };
+          }
+        }
+
+        return {
+          interactionId,
+          status: "failed",
+          error: "Video đã hoàn tất nhưng không tìm thấy luồng dữ liệu video trả về.",
+        };
+      } catch (err) {
+        lastError = err;
       }
     }
 
-    return {
-      interactionId,
-      status: "failed",
-      error: "Video đã hoàn tất nhưng không tìm thấy luồng dữ liệu video trả về.",
-    };
+    throw lastError ?? new Error("Không thể kiểm tra trạng thái tiến trình tạo video.");
   } catch (error) {
     throw classifyGeminiError(error, model);
   }
@@ -427,14 +563,18 @@ export interface SocialPublishChannelResult {
   message: string;
 }
 
-export async function getMarketingIntegrationFlags() {
-  const [fbCreds, igCreds] = await Promise.all([
+export async function getMarketingIntegrationFlags(userContext?: {
+  supabase: SupabaseClient;
+  userId: string;
+}) {
+  const [fbCreds, igCreds, geminiKeys] = await Promise.all([
     resolveSocialCredentials("messenger"),
     resolveSocialCredentials("instagram"),
+    resolveGeminiApiKeys(userContext),
   ]);
 
   return {
-    gemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    gemini: geminiKeys.length > 0,
     n8n: Boolean(
       process.env.N8N_WEBHOOK_BASE_URL?.trim() &&
         process.env.N8N_WEBHOOK_SECRET?.trim()

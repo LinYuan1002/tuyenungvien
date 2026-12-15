@@ -28,6 +28,8 @@ export type GeminiErrorCode =
   | "AUTH_ERROR"
   | "QUOTA_EXCEEDED"
   | "MODEL_UNAVAILABLE"
+  | "INVALID_REQUEST"
+  | "SAFETY_BLOCKED"
   | "NETWORK_ERROR"
   | "UNKNOWN_ERROR";
 
@@ -111,6 +113,21 @@ function extractErrorMessage(error: unknown): string {
 }
 
 /**
+ * Redacts any accidental API keys, tokens, or query secrets from provider error strings.
+ */
+export function sanitizeGeminiErrorDetail(raw: string): string {
+  return (raw || "")
+    .replace(/AIza[0-9A-Za-z_-]{25,}/g, "[REDACTED_KEY]")
+    .replace(/AQ\.[0-9A-Za-z_-]{20,}/g, "[REDACTED_KEY]")
+    .replace(/ya29\.[0-9A-Za-z_.-]+/g, "[REDACTED_TOKEN]")
+    .replace(/Bearer\s+[A-Za-z0-9_.-]+/gi, "Bearer [REDACTED_TOKEN]")
+    .replace(/([?&](?:key|api_key|apiKey|access_token)=)[^&\s"']+/gi, "$1[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+}
+
+/**
  * Classifies Gemini SDK / HTTP errors into actionable, safe application errors
  * without leaking sensitive credentials.
  */
@@ -146,19 +163,47 @@ export function classifyGeminiError(
     });
   }
 
-  // 2. Quota / Rate limit exceeded
+  // 2. Quota / Rate limit / Free-tier 0-limit exceeded
   if (
     status === 429 ||
     lower.includes("resource_exhausted") ||
     lower.includes("quota") ||
     lower.includes("rate limit") ||
-    lower.includes("too many requests")
+    lower.includes("too many requests") ||
+    lower.includes("billing")
   ) {
+    const isZeroFreeTierLimit =
+      lower.includes("limit: 0") ||
+      lower.includes("free_tier") ||
+      lower.includes("free tier") ||
+      lower.includes("paid tier") ||
+      lower.includes("billing");
+
     return new GeminiServiceError({
       code: "QUOTA_EXCEEDED",
-      message: "Đã vượt quá hạn mức (quota) hoặc giới hạn tần suất gọi Gemini API.",
+      message: isZeroFreeTierLimit
+        ? `API Key Gemini hiện tại không có hạn mức (Free Tier limit: 0) cho model "${model}".`
+        : "Đã vượt quá hạn mức (quota) hoặc giới hạn tần suất gọi Gemini API.",
       httpStatus: 429,
-      hint: "Chờ một lát rồi thử lại, hoặc kiểm tra hạn mức billing/quota trong Google AI Studio.",
+      hint: isZeroFreeTierLimit
+        ? "Model tạo ảnh/video yêu cầu Gemini API Key thuộc Google Cloud Project đã bật Billing (Paid Tier). Hãy thêm key cá nhân có Billing tại Settings → API Key AI, hoặc bấm 'Copy Prompt' bên dưới để tạo trên Gemini Web rồi tải ảnh lên."
+        : "Chờ một lát rồi thử lại, hoặc thêm API Key Gemini cá nhân trong mục Settings → API Key AI.",
+      cause: error,
+    });
+  }
+
+  // 2b. Safety / policy filter blocked prompt or media output
+  if (
+    lower.includes("safety") ||
+    lower.includes("prohibited") ||
+    lower.includes("blocked") ||
+    lower.includes("recitation")
+  ) {
+    return new GeminiServiceError({
+      code: "SAFETY_BLOCKED",
+      message: "Mô tả ảnh/nội dung bị bộ lọc an toàn của Google Gemini từ chối xử lý.",
+      httpStatus: 400,
+      hint: "Hãy điều chỉnh lại câu mô tả (tránh từ ngữ nhạy cảm, khuôn mặt người thật cụ thể hoặc nhãn hiệu có bản quyền) rồi thử lại.",
       cause: error,
     });
   }
@@ -212,12 +257,29 @@ export function classifyGeminiError(
     });
   }
 
+  // 4b. Invalid request / schema mismatch (HTTP 400)
+  if (status === 400 || lower.includes("invalid_argument") || lower.includes("invalid_request")) {
+    const safeDetail = sanitizeGeminiErrorDetail(rawMessage);
+    return new GeminiServiceError({
+      code: "INVALID_REQUEST",
+      message: `Yêu cầu gửi tới Gemini API (${model}) không hợp lệ.`,
+      httpStatus: 400,
+      hint: safeDetail
+        ? `Chi tiết từ Gemini: ${safeDetail}`
+        : "Kiểm tra lại tham số model, độ dài prompt hoặc định dạng đầu ra.",
+      cause: error,
+    });
+  }
+
   // 5. Fallback
+  const safeFallbackDetail = sanitizeGeminiErrorDetail(rawMessage);
   return new GeminiServiceError({
     code: "UNKNOWN_ERROR",
-    message: "Đã xảy ra lỗi không xác định khi gọi Gemini API.",
+    message: "Đã xảy ra lỗi khi gọi Gemini API.",
     httpStatus: status && status >= 400 && status < 600 ? status : 500,
-    hint: "Kiểm tra log server để xem chi tiết kỹ thuật.",
+    hint: safeFallbackDetail
+      ? `Chi tiết kỹ thuật: ${safeFallbackDetail}`
+      : "Kiểm tra log server hoặc cấu hình GEMINI_API_KEY.",
     cause: error,
   });
 }

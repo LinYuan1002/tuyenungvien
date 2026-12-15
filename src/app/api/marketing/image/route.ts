@@ -18,7 +18,12 @@ const imageRequestSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    await requireRole(["SUPER_ADMIN", "ADMIN", "RECRUITER", "CONSULTANT"]);
+    const ctx = await requireRole([
+      "SUPER_ADMIN",
+      "ADMIN",
+      "RECRUITER",
+      "CONSULTANT",
+    ]);
 
     const body = await request.json().catch(() => null);
     const parsed = imageRequestSchema.safeParse(body);
@@ -36,7 +41,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = await generateMarketingImage(parsed.data);
+    const result = await generateMarketingImage(parsed.data, {
+      supabase: ctx.supabase,
+      userId: ctx.user.id,
+    });
     return NextResponse.json({ ok: true, data: result });
   } catch (error) {
     if (error instanceof AuthError) return authErrorToResponse(error);
