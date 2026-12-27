@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot,
@@ -67,6 +67,7 @@ export function CommunicationChat() {
   const [candidates, setCandidates] = useState<CandidateRecord[]>([]);
   const [selectedCandidateId, setSelectedCandidateId] =
     useState<string>("INTERNAL-SANDBOX-001");
+  const activeCandidateRef = useRef(selectedCandidateId);
   const [staffName, setStaffName] = useState("Tư vấn viên Tokutei");
 
   const [humanTakeover, setHumanTakeover] = useState(false);
@@ -101,9 +102,25 @@ export function CommunicationChat() {
     ]);
   }
 
+  /**
+   * Switching candidate MUST wipe all per-conversation state so one candidate's
+   * PII/messages/takeover mode can never leak into another candidate's AI history.
+   */
+  function switchCandidate(nextCandidateId: string) {
+    if (nextCandidateId === selectedCandidateId) return;
+    activeCandidateRef.current = nextCandidateId;
+    setSelectedCandidateId(nextCandidateId);
+    setMessages([]);
+    setActivities([]);
+    setHumanTakeover(false);
+    setInput("");
+    setErrorBanner(null);
+  }
+
   async function sendMessage(textToSend?: string) {
     const text = (textToSend ?? input).trim();
     if (!text || busy) return;
+    const requestCandidateId = selectedCandidateId;
 
     setBusy(true);
     setErrorBanner(null);
@@ -132,7 +149,7 @@ export function CommunicationChat() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          candidate_id: selectedCandidateId,
+          candidate_id: requestCandidateId,
           message: text,
           history: nextHistory.slice(0, -1),
           human_takeover_active: humanTakeover,
@@ -141,11 +158,43 @@ export function CommunicationChat() {
       });
       const json = await res.json();
 
+      // Ignore stale responses after the user switched to another candidate.
+      if (activeCandidateRef.current !== requestCandidateId) return;
+
       if (!res.ok || !json.ok) {
-        setErrorBanner(
-          `${json?.error?.code ?? "ERROR"}: ${json?.error?.message ?? "Không thể xử lý tin nhắn."}`
-        );
-        appendActivity("Lỗi Communication AI", json?.error?.code);
+        const errorCode = json?.error?.code ?? "ERROR";
+        const errorMessage =
+          json?.error?.message ?? "Không thể xử lý tin nhắn.";
+
+        // Server-side takeover is authoritative: sync UI state to human_takeover
+        // and do not call AI. The candidate message was logged as suppressed.
+        if (
+          res.status === 409 &&
+          (json?.mode === "human_takeover" ||
+            errorCode === "HUMAN_TAKEOVER_ACTIVE")
+        ) {
+          setHumanTakeover(true);
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: crypto.randomUUID(),
+              role: "system",
+              sender: "Hệ thống",
+              content:
+                "Hội thoại đang do nhân viên phụ trách. AI tạm dừng trả lời; chuyển sang chế độ nháp nhân viên.",
+              timestamp: new Date().toLocaleTimeString("vi-VN"),
+            },
+          ]);
+          setErrorBanner(`${errorCode}: ${errorMessage}`);
+          appendActivity("Phát hiện nhân viên đã tiếp quản", errorCode);
+          return;
+        }
+
+        // Roll back optimistic message and restore input so the user can retry.
+        setMessages((prev) => prev.filter((m) => m.id !== outgoingMsg.id));
+        if (!textToSend) setInput(text);
+        setErrorBanner(`${errorCode}: ${errorMessage}`);
+        appendActivity("Lỗi Communication AI", errorCode);
         return;
       }
 
@@ -184,6 +233,9 @@ export function CommunicationChat() {
           : `Tokens: ${json.totalTokens ?? "N/A"} · ${json.latencyMs}ms`
       );
     } catch {
+      if (activeCandidateRef.current !== requestCandidateId) return;
+      setMessages((prev) => prev.filter((m) => m.id !== outgoingMsg.id));
+      if (!textToSend) setInput(text);
       setErrorBanner("Lỗi kết nối mạng tới /api/ai/communication/chat.");
     } finally {
       setBusy(false);
@@ -194,18 +246,28 @@ export function CommunicationChat() {
     action: "handoff" | "takeover" | "resume_ai",
     reason?: string
   ) {
-    const res = await fetch("/api/ai/communication/handoff", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        candidate_id: selectedCandidateId,
-        action,
-        staff_name: staffName,
-        reason,
-      }),
-    });
-    const json = await res.json();
-    if (res.ok && json.ok) {
+    setErrorBanner(null);
+    const requestCandidateId = selectedCandidateId;
+    try {
+      const res = await fetch("/api/ai/communication/handoff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          candidate_id: requestCandidateId,
+          action,
+          staff_name: staffName,
+          reason,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (activeCandidateRef.current !== requestCandidateId) return;
+      if (!res.ok || !json?.ok) {
+        setErrorBanner(
+          `${json?.error?.code ?? "ERROR"}: ${json?.error?.message ?? "Không thể chuyển tiếp hội thoại."}`
+        );
+        appendActivity("Lỗi chuyển tiếp hội thoại", json?.error?.code);
+        return;
+      }
       if (action === "takeover") setHumanTakeover(true);
       if (action === "resume_ai") setHumanTakeover(false);
       setMessages((prev) => [
@@ -219,6 +281,9 @@ export function CommunicationChat() {
         },
       ]);
       appendActivity(json.systemMessage);
+    } catch {
+      if (activeCandidateRef.current !== requestCandidateId) return;
+      setErrorBanner("Lỗi kết nối mạng tới /api/ai/communication/handoff.");
     }
   }
 
@@ -227,21 +292,31 @@ export function CommunicationChat() {
     conversationId: string | null | undefined,
     rating: "helpful" | "needs_improvement"
   ) {
+    const requestCandidateId = selectedCandidateId;
     setMessages((prev) =>
       prev.map((m) => (m.id === msgId ? { ...m, rating } : m))
     );
-    await fetch("/api/ai/communication/rate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        candidate_id: selectedCandidateId,
-        conversation_id: conversationId ?? null,
-        rating,
-      }),
-    });
-    appendActivity(
-      `Đánh giá AI: ${rating === "helpful" ? "Hữu ích (👍)" : "Cần cải thiện (👎)"}`
-    );
+    try {
+      const res = await fetch("/api/ai/communication/rate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          candidate_id: requestCandidateId,
+          conversation_id: conversationId ?? null,
+          rating,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (activeCandidateRef.current !== requestCandidateId) return;
+      appendActivity(
+        res.ok && json?.ok
+          ? `Đánh giá AI: ${rating === "helpful" ? "Hữu ích (👍)" : "Cần cải thiện (👎)"}`
+          : `Không thể lưu đánh giá AI${json?.error?.code ? ` (${json.error.code})` : ""}`
+      );
+    } catch {
+      if (activeCandidateRef.current !== requestCandidateId) return;
+      appendActivity("Lỗi kết nối khi lưu đánh giá AI");
+    }
   }
 
   return (
@@ -255,7 +330,7 @@ export function CommunicationChat() {
             {candidates.length > 0 ? (
               <select
                 value={selectedCandidateId}
-                onChange={(e) => setSelectedCandidateId(e.target.value)}
+                onChange={(e) => switchCandidate(e.target.value)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
               >
                 <option value="INTERNAL-SANDBOX-001">
@@ -271,7 +346,7 @@ export function CommunicationChat() {
               <input
                 type="text"
                 value={selectedCandidateId}
-                onChange={(e) => setSelectedCandidateId(e.target.value)}
+                onChange={(e) => switchCandidate(e.target.value)}
                 className="w-44 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-700"
                 title="Mã ứng viên liên kết hội thoại"
               />
@@ -526,6 +601,7 @@ export function CommunicationChat() {
           <input
             type="text"
             value={input}
+            maxLength={2000}
             onChange={(e) => setInput(e.target.value)}
             placeholder={
               humanTakeover

@@ -20,10 +20,4 @@ export interface HealthResponse {
   status: "ok";
   app: string;
   timestamp: string;
-  environment: string;
-  integrations: {
-    supabase: boolean;
-    gemini: boolean;
-    n8n: boolean;
-  };
 }

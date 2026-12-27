@@ -31,6 +31,17 @@ export function normalizeLanguageTag(lang: string): string {
  * public.enforce_draft_revision_integrity computes the final authoritative hash
  * over PostgreSQL jsonb::text.
  */
+/**
+ * PostgreSQL jsonb::text orders object keys by UTF-8 byte length first,
+ * then bytewise (shorter keys before longer; ties broken by memcmp).
+ */
+function comparePgJsonbKeys(a: string, b: string): number {
+  const ab = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ab.length !== bb.length) return ab.length - bb.length;
+  return Buffer.compare(ab, bb);
+}
+
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== "object") {
     return JSON.stringify(value);
@@ -39,7 +50,7 @@ function stableStringify(value: unknown): string {
     return `[${value.map((v) => stableStringify(v)).join(", ")}]`;
   }
   const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj).sort();
+  const keys = Object.keys(obj).sort(comparePgJsonbKeys);
   return `{${keys
     .map((k) => `${JSON.stringify(k)}: ${stableStringify(obj[k])}`)
     .join(", ")}}`;

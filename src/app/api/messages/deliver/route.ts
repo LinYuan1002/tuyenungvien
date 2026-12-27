@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { AuthError, authErrorToResponse, requirePermission } from "@/lib/auth/session";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { deliverApprovedMessage, DeliveryServiceError } from "@/modules/omnichannel/delivery-service";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 // Notice: NEVER accepts raw message text — ONLY an approved approvalId!
 const deliverSchema = z.object({
@@ -14,6 +16,22 @@ const deliverSchema = z.object({
 export async function POST(request: NextRequest) {
   try {
     const ctx = await requirePermission("ai:approve_outbound");
+    const rate = checkRateLimit(`${ctx.user.id}:messages:deliver`, 30, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
     const body = await request.json().catch(() => null);
     const parsed = deliverSchema.safeParse(body);
 

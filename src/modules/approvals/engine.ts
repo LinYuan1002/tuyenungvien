@@ -97,7 +97,7 @@ export async function listApprovalsWithRevisions(
   if (error) {
     throw new ApprovalEngineError(
       "APPROVALS_QUERY_FAILED",
-      `Không thể tải danh sách phê duyệt: ${error.message}`,
+      "Không thể tải danh sách phê duyệt.",
       500
     );
   }
@@ -166,7 +166,7 @@ export async function decideApproval(
   const { data: approval, error: loadErr } = await ctx.supabase
     .from("approvals")
     .select(
-      "id, entity_type, entity_id, candidate_id, approval_type, status, draft_revision_id, content_sha256, invalidated_at, expires_at"
+      "id, entity_type, entity_id, candidate_id, approval_type, status, draft_revision_id, content_sha256, request_notes, invalidated_at, expires_at"
     )
     .eq("id", approvalId)
     .maybeSingle();
@@ -280,7 +280,7 @@ export async function decideApproval(
   if (updateErr || !updated) {
     throw new ApprovalEngineError(
       "APPROVAL_UPDATE_FAILED",
-      updateErr?.message || "Không thể cập nhật quyết định phê duyệt.",
+      "Không thể cập nhật quyết định phê duyệt.",
       409
     );
   }
@@ -304,6 +304,42 @@ export async function decideApproval(
       candidate_id: approval.candidate_id,
     },
   });
+
+  // 6. Execute non-draft approval effects (e.g. candidate deletion)
+  if (
+    decision === "approved" &&
+    approval.approval_type === "candidate_deletion" &&
+    approval.entity_type === "candidate" &&
+    typeof approval.entity_id === "string" &&
+    approval.entity_id
+  ) {
+    const { data: deletedCandidate, error: deleteErr } = await ctx.supabase
+      .from("candidates")
+      .delete()
+      .eq("id", approval.entity_id)
+      .select("id")
+      .maybeSingle();
+    if (deleteErr || !deletedCandidate) {
+      throw new ApprovalEngineError(
+        "CANDIDATE_DELETE_FAILED",
+        "Đã ghi nhận phê duyệt nhưng không thể xóa hồ sơ ứng viên. Vui lòng kiểm tra quyền hoặc thử lại.",
+        500
+      );
+    }
+    await ctx.supabase.from("audit_logs").insert({
+      actor_id: ctx.profile.id,
+      actor_role: ctx.role,
+      action: "CANDIDATE_DELETED_VIA_APPROVAL",
+      entity_type: "candidate",
+      entity_id: approval.entity_id,
+      before_data: {
+        approval_id: approvalId,
+        request_notes: approval.request_notes ?? null,
+      },
+      after_data: { deleted: true },
+      metadata: { approval_id: approvalId, approval_type: "candidate_deletion" },
+    });
+  }
 
   return updated;
 }
@@ -351,7 +387,7 @@ export async function reviseDraftAndInvalidate(
   const { data: prevRev, error: revErr } = await ctx.supabase
     .from("ai_draft_revisions")
     .select(
-      "id, conversation_id, candidate_id, trigger_message_id, draft_kind, version_number, target_language, staff_translation_vi, suggested_payload, kb_chunk_ids"
+      "id, conversation_id, candidate_id, trigger_message_id, draft_kind, version_number, target_language, staff_translation_vi, suggested_payload, kb_chunk_ids, risk_level"
     )
     .eq("id", approval.draft_revision_id)
     .maybeSingle();
@@ -364,17 +400,35 @@ export async function reviseDraftAndInvalidate(
     );
   }
 
+  // Authorization: revising a draft creates a new revision and automatically invalidates
+  // any existing pending/approved approval in the lineage. Only roles that could approve
+  // this approval type/risk level may revise it (prevents low-privilege roles from
+  // invalidating an approved outbound message).
+  const reviseAuthz = canRoleDecideApproval({
+    role: ctx.role,
+    approvalType: approval.approval_type as string,
+    riskLevel: (prevRev.risk_level as RiskLevel | null) ?? null,
+    decision: "approved",
+  });
+  if (!reviseAuthz.allowed) {
+    throw new AuthError(
+      "FORBIDDEN",
+      reviseAuthz.reason ?? "Không đủ quyền chỉnh sửa bản nháp này.",
+      403
+    );
+  }
+
   const staffTranslationVi =
     canonicalizeDraftText(input.editedStaffTranslationVi ?? "") ||
     (prevRev.staff_translation_vi as string);
 
-  // 2. Run deterministic Risk Guard on edited draft
+  // 2. Run deterministic Risk Guard on edited draft (never fake KB grounding)
   const kbIds = Array.isArray(prevRev.kb_chunk_ids) ? (prevRev.kb_chunk_ids as string[]) : [];
   const risk = evaluateDraftRisk({
     candidateMessage: "",
     draftReply: `${canonicalContent}\n${staffTranslationVi}`,
-    kbChunkCount: Math.max(kbIds.length, 1),
-    hasStaffEscalationNotice: true,
+    kbChunkCount: kbIds.length,
+    hasStaffEscalationNotice: false,
   });
 
   const newSha256 = computeDraftContentSha256({
@@ -422,7 +476,7 @@ export async function reviseDraftAndInvalidate(
   if (insertRevErr || !newRev) {
     throw new ApprovalEngineError(
       "REVISION_INSERT_FAILED",
-      insertRevErr?.message || "Không thể tạo phiên bản nháp mới.",
+      "Không thể tạo phiên bản nháp mới.",
       409
     );
   }
@@ -451,7 +505,7 @@ export async function reviseDraftAndInvalidate(
     if (newApprErr || !newAppr) {
       throw new ApprovalEngineError(
         "NEW_APPROVAL_FAILED",
-        newApprErr?.message || "Đã tạo bản nháp mới nhưng không thể tạo yêu cầu duyệt mới.",
+        "Đã tạo bản nháp mới nhưng không thể tạo yêu cầu duyệt mới.",
         500
       );
     }

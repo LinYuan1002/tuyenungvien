@@ -6,6 +6,7 @@ import {
   authErrorToResponse,
   requirePermission,
 } from "@/lib/auth/session";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import {
   appendThreadMessage,
   getOrCreateCandidateThread,
@@ -26,7 +27,24 @@ const UUID_REGEX =
 
 export async function POST(request: NextRequest) {
   try {
-    const { supabase } = await requirePermission("ai:consult");
+    const ctx = await requirePermission("ai:consult");
+    const supabase = ctx.supabase;
+    const rate = checkRateLimit(`${ctx.user.id}:ai:communication-handoff`, 30, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
     const json = await request.json().catch(() => null);
     const parsed = handoffSchema.safeParse(json);
 
@@ -48,7 +66,8 @@ export async function POST(request: NextRequest) {
     };
 
     let saved = false;
-    if (UUID_REGEX.test(candidate_id)) {
+    const isUuidCandidate = UUID_REGEX.test(candidate_id);
+    if (isUuidCandidate) {
       try {
         const conversationId = await getOrCreateCandidateThread(supabase, {
           candidateId: candidate_id,
@@ -92,6 +111,19 @@ export async function POST(request: NextRequest) {
       } catch {
         saved = false;
       }
+    }
+
+    if (isUuidCandidate && !saved) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "PERSISTENCE_FAILED",
+            message: "Không thể cập nhật trạng thái chuyển tiếp hội thoại.",
+          },
+        },
+        { status: 500 }
+      );
     }
 
     return NextResponse.json(

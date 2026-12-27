@@ -86,7 +86,10 @@ export function getGeminiClient(): GoogleGenAI {
   }
 
   if (!cachedClient || cachedApiKey !== apiKey) {
-    cachedClient = new GoogleGenAI({ apiKey });
+    cachedClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { timeout: 35_000 },
+    });
     cachedApiKey = apiKey;
   }
 
@@ -119,9 +122,15 @@ export function sanitizeGeminiErrorDetail(raw: string): string {
   return (raw || "")
     .replace(/AIza[0-9A-Za-z_-]{25,}/g, "[REDACTED_KEY]")
     .replace(/AQ\.[0-9A-Za-z_-]{20,}/g, "[REDACTED_KEY]")
+    .replace(/\bsk-or-v1-[0-9A-Za-z_-]{16,}/g, "[REDACTED_KEY]")
+    .replace(/\bsk-[0-9A-Za-z_-]{16,}/g, "[REDACTED_KEY]")
     .replace(/ya29\.[0-9A-Za-z_.-]+/g, "[REDACTED_TOKEN]")
+    .replace(/(x-goog-api-key["':\s=]+)[^\s,"']+/gi, "$1[REDACTED_KEY]")
     .replace(/Bearer\s+[A-Za-z0-9_.-]+/gi, "Bearer [REDACTED_TOKEN]")
-    .replace(/([?&](?:key|api_key|apiKey|access_token)=)[^&\s"']+/gi, "$1[REDACTED]")
+    .replace(
+      /([?&](?:key|api_key|apiKey|access_token|token)=)[^&\s"']+/gi,
+      "$1[REDACTED]"
+    )
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 240);

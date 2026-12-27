@@ -1,12 +1,21 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
   parseMetaWebhookEvents,
   verifyMetaHubSignature,
 } from "@/modules/omnichannel/adapters/meta";
+import { resolveSocialCredentials } from "@/modules/omnichannel/channel-credentials";
 import { ingestVerifiedWebhookMessage } from "@/modules/omnichannel/inbound-ingest";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+/** Constant-time string comparison (hash-first so lengths never leak). */
+function safeEqual(a: string, b: string): boolean {
+  const ha = createHash("sha256").update(a, "utf8").digest();
+  const hb = createHash("sha256").update(b, "utf8").digest();
+  return timingSafeEqual(ha, hb);
+}
 
 /**
  * Meta Webhook Verification Handshake (WhatsApp Business Cloud API + Messenger + Instagram).
@@ -16,9 +25,31 @@ export async function GET(request: NextRequest) {
   const mode = searchParams.get("hub.mode");
   const token = searchParams.get("hub.verify_token");
   const challenge = searchParams.get("hub.challenge");
-  const expectedToken = process.env.META_WEBHOOK_VERIFY_TOKEN?.trim();
+  const expectedTokens: string[] = [];
+  const envVerifyToken = process.env.META_WEBHOOK_VERIFY_TOKEN?.trim();
+  if (envVerifyToken) expectedTokens.push(envVerifyToken);
 
-  if (mode === "subscribe" && expectedToken && token === expectedToken && challenge) {
+  try {
+    const credsList = await Promise.all([
+      resolveSocialCredentials("messenger"),
+      resolveSocialCredentials("whatsapp"),
+      resolveSocialCredentials("instagram"),
+    ]);
+    for (const creds of credsList) {
+      const dbToken = creds?.verifyToken?.trim();
+      if (dbToken) expectedTokens.push(dbToken);
+    }
+  } catch {
+    // DB lookup is best-effort; env tokens still work.
+  }
+
+  if (
+    mode === "subscribe" &&
+    expectedTokens.length > 0 &&
+    token &&
+    challenge &&
+    expectedTokens.some((expected) => safeEqual(token, expected))
+  ) {
     return new NextResponse(challenge, {
       status: 200,
       headers: { "Content-Type": "text/plain" },
@@ -38,7 +69,28 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const rawBody = await request.text();
   const signature = request.headers.get("x-hub-signature-256");
-  const valid = verifyMetaHubSignature(rawBody, signature, process.env.META_APP_SECRET);
+
+  // Accept the env app secret and/or app secrets stored (encrypted) via Settings.
+  const appSecrets: string[] = [];
+  const envAppSecret = process.env.META_APP_SECRET?.trim();
+  if (envAppSecret) appSecrets.push(envAppSecret);
+  try {
+    const credsList = await Promise.all([
+      resolveSocialCredentials("messenger"),
+      resolveSocialCredentials("whatsapp"),
+      resolveSocialCredentials("instagram"),
+    ]);
+    for (const creds of credsList) {
+      const dbSecret = creds?.appSecret?.trim();
+      if (dbSecret) appSecrets.push(dbSecret);
+    }
+  } catch {
+    // DB lookup is best-effort; env app secret still works.
+  }
+
+  const valid = appSecrets.some((secret) =>
+    verifyMetaHubSignature(rawBody, signature, secret)
+  );
 
   if (!valid) {
     return NextResponse.json(

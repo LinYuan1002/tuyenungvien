@@ -43,7 +43,7 @@ export async function GET() {
           ok: false,
           error: {
             code: "CHANNEL_ACCOUNTS_LIST_FAILED",
-            message: error.message || "Không thể tải danh sách tài khoản mạng xã hội.",
+            message: "Không thể tải danh sách tài khoản mạng xã hội.",
           },
         },
         { status: 500 }
@@ -70,7 +70,7 @@ export async function GET() {
         maskedToken:
           typeof meta.masked_token === "string" ? meta.masked_token : "••••••••",
         hasAppSecret: Boolean(meta.encrypted_app_secret),
-        verifyTokenSet: Boolean(meta.verify_token),
+        verifyTokenSet: Boolean(meta.verify_token || meta.encrypted_verify_token),
         updatedAt: row.updated_at as string,
       };
     });
@@ -138,6 +138,9 @@ export async function POST(request: NextRequest) {
     const encryptedAppSecret = input.appSecret?.trim()
       ? encryptApiKey(input.appSecret.trim())
       : null;
+    const encryptedVerifyToken = input.verifyToken?.trim()
+      ? encryptApiKey(input.verifyToken.trim())
+      : null;
 
     const { data: saved, error: saveErr } = await ctx.supabase
       .from("channel_accounts")
@@ -157,8 +160,9 @@ export async function POST(request: NextRequest) {
             ...(encryptedAppSecret
               ? { encrypted_app_secret: encryptedAppSecret }
               : {}),
-            ...(input.verifyToken?.trim()
-              ? { verify_token: input.verifyToken.trim() }
+            // Never persist verify_token in plaintext inside metadata JSONB.
+            ...(encryptedVerifyToken
+              ? { encrypted_verify_token: encryptedVerifyToken }
               : {}),
             connected_via: "settings_ui",
           },
@@ -175,7 +179,7 @@ export async function POST(request: NextRequest) {
           ok: false,
           error: {
             code: "CHANNEL_ACCOUNT_SAVE_FAILED",
-            message: saveErr?.message || "Không thể lưu kết nối mạng xã hội.",
+            message: "Không thể lưu kết nối mạng xã hội.",
           },
         },
         { status: 500 }
@@ -210,10 +214,7 @@ export async function POST(request: NextRequest) {
         ok: false,
         error: {
           code: "CHANNEL_ACCOUNT_SAVE_ERROR",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Lỗi khi lưu kết nối mạng xã hội.",
+          message: "Lỗi khi lưu kết nối mạng xã hội.",
         },
       },
       { status: 500 }
@@ -252,7 +253,7 @@ export async function DELETE(request: NextRequest) {
           ok: false,
           error: {
             code: "CHANNEL_ACCOUNT_DISCONNECT_FAILED",
-            message: error.message || "Không thể ngắt kết nối tài khoản kênh.",
+            message: "Không thể ngắt kết nối tài khoản kênh.",
           },
         },
         { status: 500 }

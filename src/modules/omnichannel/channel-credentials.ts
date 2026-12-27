@@ -1,6 +1,9 @@
 import "server-only";
+import { sanitizeGeminiErrorDetail } from "@/lib/ai/gemini";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { decryptApiKey } from "@/modules/ai-providers/crypto";
+
+const OUTBOUND_FETCH_TIMEOUT_MS = 10_000;
 
 export interface ResolvedSocialCredentials {
   source: "database" | "env";
@@ -53,9 +56,12 @@ export async function resolveSocialCredentials(
               ? decryptApiKey(meta.encrypted_app_secret)
               : undefined;
           const verifyToken =
-            typeof meta.verify_token === "string" && meta.verify_token.trim()
-              ? meta.verify_token.trim()
-              : undefined;
+            typeof meta.encrypted_verify_token === "string" &&
+            meta.encrypted_verify_token.length > 0
+              ? decryptApiKey(meta.encrypted_verify_token)
+              : typeof meta.verify_token === "string" && meta.verify_token.trim()
+                ? meta.verify_token.trim() // legacy rows (pre-hardening plaintext)
+                : undefined;
 
           return {
             source: "database",
@@ -91,7 +97,9 @@ export async function resolveSocialCredentials(
   }
 
   if (channelCode === "instagram") {
-    const token = process.env.META_PAGE_ACCESS_TOKEN?.trim();
+    const token =
+      process.env.META_PAGE_ACCESS_TOKEN?.trim() ||
+      process.env.INSTAGRAM_PAGE_ACCESS_TOKEN?.trim();
     const igId = process.env.META_INSTAGRAM_ACCOUNT_ID?.trim();
     if (token && igId) {
       return {
@@ -107,7 +115,9 @@ export async function resolveSocialCredentials(
   }
 
   if (channelCode === "whatsapp") {
-    const token = process.env.WHATSAPP_ACCESS_TOKEN?.trim();
+    const token =
+      process.env.WHATSAPP_ACCESS_TOKEN?.trim() ||
+      process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim();
     const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
     if (token && phoneId) {
       return {
@@ -131,7 +141,9 @@ export async function resolveSocialCredentials(
         accountName: "Zalo OA (Env)",
         externalAccountId: process.env.ZALO_OA_ID?.trim() || "zalo_oa",
         accessToken: token,
-        appSecret: process.env.ZALO_OA_APP_SECRET?.trim(),
+        appSecret:
+          process.env.ZALO_OA_SECRET_KEY?.trim() ||
+          process.env.ZALO_OA_APP_SECRET?.trim(),
       };
     }
   }
@@ -151,6 +163,7 @@ export async function testSocialCredentialsLive(
         `https://graph.facebook.com/v21.0/${encodeURIComponent(creds.externalAccountId)}?fields=id,display_phone_number,verified_name`,
         {
           headers: { Authorization: `Bearer ${creds.accessToken}` },
+          signal: AbortSignal.timeout(OUTBOUND_FETCH_TIMEOUT_MS),
         }
       );
       const data = (await res.json().catch(() => ({}))) as {
@@ -161,9 +174,10 @@ export async function testSocialCredentialsLive(
       if (!res.ok || data.error) {
         return {
           ok: false,
-          message:
+          message: sanitizeGeminiErrorDetail(
             data.error?.message ||
-            `WhatsApp Graph API trả về HTTP ${res.status}.`,
+              `WhatsApp Graph API trả về HTTP ${res.status}.`
+          ),
         };
       }
       const info =
@@ -180,8 +194,14 @@ export async function testSocialCredentialsLive(
     if (creds.channelCode === "messenger" || creds.channelCode === "instagram") {
       const fields =
         creds.channelCode === "instagram" ? "id,username,name" : "id,name";
+      // Send the access token in an Authorization header (never in the query string,
+      // which would leak into access logs / proxies / browser history).
       const res = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(creds.externalAccountId)}?fields=${fields}&access_token=${encodeURIComponent(creds.accessToken)}`
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(creds.externalAccountId)}?fields=${fields}`,
+        {
+          headers: { Authorization: `Bearer ${creds.accessToken}` },
+          signal: AbortSignal.timeout(OUTBOUND_FETCH_TIMEOUT_MS),
+        }
       );
       const data = (await res.json().catch(() => ({}))) as {
         name?: string;
@@ -191,8 +211,9 @@ export async function testSocialCredentialsLive(
       if (!res.ok || data.error) {
         return {
           ok: false,
-          message:
-            data.error?.message || `Meta Graph API trả về HTTP ${res.status}.`,
+          message: sanitizeGeminiErrorDetail(
+            data.error?.message || `Meta Graph API trả về HTTP ${res.status}.`
+          ),
         };
       }
       const info = data.name || data.username || creds.externalAccountId;
@@ -206,6 +227,7 @@ export async function testSocialCredentialsLive(
     if (creds.channelCode === "zalo_oa") {
       const res = await fetch("https://openapi.zalo.me/v2.0/oa/getoa", {
         headers: { access_token: creds.accessToken },
+        signal: AbortSignal.timeout(OUTBOUND_FETCH_TIMEOUT_MS),
       });
       const data = (await res.json().catch(() => ({}))) as {
         error?: number;
@@ -215,8 +237,9 @@ export async function testSocialCredentialsLive(
       if (!res.ok || (typeof data.error === "number" && data.error !== 0)) {
         return {
           ok: false,
-          message:
-            data.message || `Zalo OA Open API trả về mã lỗi ${data.error ?? res.status}.`,
+          message: sanitizeGeminiErrorDetail(
+            data.message || `Zalo OA Open API trả về mã lỗi ${data.error ?? res.status}.`
+          ),
         };
       }
       const info = data.data?.name || creds.externalAccountId;
@@ -233,7 +256,7 @@ export async function testSocialCredentialsLive(
       ok: false,
       message:
         err instanceof Error
-          ? `Lỗi kết nối mạng: ${err.message}`
+          ? `Lỗi kết nối mạng: ${sanitizeGeminiErrorDetail(err.message)}`
           : "Không thể kết nối tới máy chủ mạng xã hội.",
     };
   }

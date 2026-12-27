@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AuthError, authErrorToResponse, requireRole } from "@/lib/auth/session";
 import { GeminiServiceError } from "@/lib/ai/gemini";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { getMarketingVideoStatus } from "@/modules/marketing/service";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
+
+const INTERACTION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/;
 
 export async function GET(request: NextRequest) {
   try {
@@ -14,16 +18,37 @@ export async function GET(request: NextRequest) {
       "CONSULTANT",
     ]);
 
-    const interactionId =
-      request.nextUrl.searchParams.get("interactionId")?.trim() ?? "";
-
-    if (!interactionId) {
+    const rate = checkRateLimit(
+      `${ctx.user.id}:marketing:video-status`,
+      60,
+      60_000
+    );
+    if (!rate.allowed) {
       return NextResponse.json(
         {
           ok: false,
           error: {
-            code: "MISSING_INTERACTION_ID",
-            message: "Thiếu mã tiến trình video (interactionId).",
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
+
+    const interactionId =
+      request.nextUrl.searchParams.get("interactionId")?.trim() ?? "";
+
+    if (!interactionId || !INTERACTION_ID_PATTERN.test(interactionId)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "INVALID_INTERACTION_ID",
+            message: "Mã tiến trình video (interactionId) không hợp lệ.",
           },
         },
         { status: 400 }

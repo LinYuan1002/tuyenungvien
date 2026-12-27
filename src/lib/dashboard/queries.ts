@@ -1,7 +1,39 @@
 import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { AuthError, requirePermission } from "@/lib/auth/session";
 import { classifyPostgrestError, SupabaseServiceError } from "@/lib/supabase/errors";
 import { PIPELINE_STAGES, TOKUTEI_SECTORS } from "@/lib/utils/tokutei";
+
+const STATS_PAGE_SIZE = 1000;
+const STATS_MAX_ROWS = 50_000;
+
+interface CandidateStatRow {
+  id: string;
+  stage: string;
+  tokutei_sector: string;
+  created_at: string;
+}
+
+async function fetchAllCandidatesForStats(
+  supabase: SupabaseClient
+): Promise<CandidateStatRow[]> {
+  const rows: CandidateStatRow[] = [];
+  for (let from = 0; from < STATS_MAX_ROWS; from += STATS_PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("candidates")
+      .select("id, stage, tokutei_sector, created_at")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, from + STATS_PAGE_SIZE - 1);
+    if (error) {
+      throw classifyPostgrestError(error, "bảng candidates");
+    }
+    const batch = (data ?? []) as CandidateStatRow[];
+    rows.push(...batch);
+    if (batch.length < STATS_PAGE_SIZE) break;
+  }
+  return rows;
+}
 
 export type QueryState<T> =
   | { status: "success"; data: T }
@@ -126,6 +158,7 @@ export async function fetchOverviewMetrics(): Promise<QueryState<OverviewMetrics
 
     const [
       candidatesRes,
+      allStatsCandidates,
       jobsRes,
       appsRes,
       approvalsRes,
@@ -134,25 +167,22 @@ export async function fetchOverviewMetrics(): Promise<QueryState<OverviewMetrics
       admin
         .from("candidates")
         .select(
-          "id, candidate_code, full_name, tokutei_sector, jlpt_level, stage, location_status, ai_match_score, created_at",
-          { count: "exact" }
+          "id, candidate_code, full_name, tokutei_sector, jlpt_level, stage, location_status, ai_match_score, created_at"
         )
         .order("created_at", { ascending: false })
-        .limit(100),
+        .limit(8),
+      fetchAllCandidatesForStats(admin),
       admin
         .from("job_orders")
-        .select("id, status", { count: "exact" })
-        .eq("status", "open")
-        .limit(100),
+        .select("id", { count: "exact", head: true })
+        .eq("status", "open"),
       admin
         .from("applications")
-        .select("id, stage", { count: "exact" })
-        .limit(100),
+        .select("id", { count: "exact", head: true }),
       admin
         .from("approvals")
-        .select("id, status", { count: "exact" })
-        .eq("status", "pending")
-        .limit(100),
+        .select("id", { count: "exact", head: true })
+        .eq("status", "pending"),
       admin
         .from("activities")
         .select("id, activity_type, title, description, created_at")
@@ -177,14 +207,13 @@ export async function fetchOverviewMetrics(): Promise<QueryState<OverviewMetrics
     }
 
     const candidates = candidatesRes.data ?? [];
-    const totalCandidates = candidatesRes.count ?? candidates.length;
-    const totalOpenJobs = jobsRes.count ?? (jobsRes.data?.length ?? 0);
-    const totalApplications = appsRes.count ?? (appsRes.data?.length ?? 0);
-    const totalPendingApprovals =
-      approvalsRes.count ?? (approvalsRes.data?.length ?? 0);
+    const totalCandidates = allStatsCandidates.length;
+    const totalOpenJobs = jobsRes.count ?? 0;
+    const totalApplications = appsRes.count ?? 0;
+    const totalPendingApprovals = approvalsRes.count ?? 0;
 
     const stageCounts = new Map<string, number>();
-    for (const c of candidates) {
+    for (const c of allStatsCandidates) {
       stageCounts.set(c.stage, (stageCounts.get(c.stage) ?? 0) + 1);
     }
 
@@ -196,7 +225,7 @@ export async function fetchOverviewMetrics(): Promise<QueryState<OverviewMetrics
     }));
 
     const sectorCounts = new Map<string, number>();
-    for (const c of candidates) {
+    for (const c of allStatsCandidates) {
       sectorCounts.set(
         c.tokutei_sector,
         (sectorCounts.get(c.tokutei_sector) ?? 0) + 1
@@ -225,7 +254,7 @@ export async function fetchOverviewMetrics(): Promise<QueryState<OverviewMetrics
       },
       pipelineBreakdown,
       sectorBreakdown,
-      recentCandidates: candidates.slice(0, 8),
+      recentCandidates: candidates,
       recentActivities: activitiesRes.data ?? [],
       fetchedAt: new Date().toISOString(),
     };

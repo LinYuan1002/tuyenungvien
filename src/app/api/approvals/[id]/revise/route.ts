@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { AuthError, authErrorToResponse, requirePermission } from "@/lib/auth/session";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { ApprovalEngineError, reviseDraftAndInvalidate } from "@/modules/approvals/engine";
 
 export const runtime = "nodejs";
@@ -18,6 +19,32 @@ export async function POST(
   try {
     const ctx = await requirePermission("ai:consult");
     const { id } = await context.params;
+    const idCheck = z.string().uuid("ID phê duyệt không hợp lệ.").safeParse(id);
+    if (!idCheck.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: { code: "INVALID_ID", message: "ID phê duyệt không hợp lệ." },
+        },
+        { status: 400 }
+      );
+    }
+    const rate = checkRateLimit(`${ctx.user.id}:approvals:revise`, 20, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
     const body = await request.json().catch(() => null);
     const parsed = reviseSchema.safeParse(body);
 
@@ -36,7 +63,7 @@ export async function POST(
     }
 
     const result = await reviseDraftAndInvalidate(ctx, {
-      approvalId: id,
+      approvalId: idCheck.data,
       editedDraftContent: parsed.data.editedDraftContent,
       editedStaffTranslationVi: parsed.data.editedStaffTranslationVi,
       editReason: parsed.data.editReason,

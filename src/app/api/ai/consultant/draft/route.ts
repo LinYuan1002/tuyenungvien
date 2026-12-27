@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { GeminiServiceError } from "@/lib/ai/gemini";
 import { AuthError, authErrorToResponse, requirePermission } from "@/lib/auth/session";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { persistConsultationDraft } from "@/modules/ai/draft-persistence";
 import { runRecruitmentConsultant } from "@/modules/ai/orchestrator";
 
@@ -42,6 +43,23 @@ const consultDraftSchema = z.object({
 export async function POST(request: NextRequest) {
   try {
     const ctx = await requirePermission("ai:consult");
+
+    const rate = checkRateLimit(`${ctx.user.id}:ai:consultant-draft`, 20, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
 
     const body = await request.json().catch(() => null);
     const parsed = consultDraftSchema.safeParse(body);
@@ -125,10 +143,7 @@ export async function POST(request: NextRequest) {
         ok: false,
         error: {
           code: "CONSULTANT_DRAFT_FAILED",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Không thể tạo bản nháp tư vấn AI lúc này.",
+          message: "Không thể tạo bản nháp tư vấn AI lúc này.",
         },
       },
       { status: 500 }

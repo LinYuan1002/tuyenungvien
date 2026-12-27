@@ -34,7 +34,7 @@ export async function GET(
           "id, direction, sender_type, sender_name, original_content, original_language, delivery_status, approved_revision_id, created_at"
         )
         .eq("conversation_id", threadId)
-        .order("created_at", { ascending: true })
+        .order("created_at", { ascending: false })
         .limit(100),
       ctx.supabase
         .from("ai_draft_revisions")
@@ -60,7 +60,11 @@ export async function GET(
         : Promise.resolve({ data: null }),
     ]);
 
-    const messageIds = (messagesRes.data ?? []).map((m) => m.id as string);
+    // Query returned the newest messages first (desc); reverse to chronological
+    // order for rendering without starving recent messages in long threads.
+    const messageRows = [...(messagesRes.data ?? [])].reverse();
+
+    const messageIds = messageRows.map((m) => m.id as string);
     const revisionIds = (revisionsRes.data ?? []).map((r) => r.id as string);
 
     const [translationsRes, approvalsRes] = await Promise.all([
@@ -101,7 +105,7 @@ export async function GET(
       }
     }
 
-    const messages = (messagesRes.data ?? []).map((m) => ({
+    const messages = messageRows.map((m) => ({
       ...m,
       translation: transByMsg.get(m.id as string) ?? null,
     }));

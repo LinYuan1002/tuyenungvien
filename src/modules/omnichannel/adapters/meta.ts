@@ -8,6 +8,7 @@ import type {
 } from "../types.ts";
 
 const META_GRAPH_VERSION = "v21.0";
+const META_FETCH_TIMEOUT_MS = 10_000;
 
 /**
  * Verifies Meta's `X-Hub-Signature-256` header (`sha256=<hex>`) using timing-safe HMAC-SHA256.
@@ -144,8 +145,13 @@ export class WhatsAppCloudAdapter implements ChannelAdapter {
   async sendApprovedMessage(
     payload: VerifiedOutboundPayload
   ): Promise<AdapterDeliveryResult> {
-    const token = process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim();
-    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+    const token =
+      payload.resolvedCredentials?.accessToken?.trim() ||
+      process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() ||
+      process.env.WHATSAPP_ACCESS_TOKEN?.trim();
+    const phoneNumberId =
+      payload.resolvedCredentials?.externalAccountId?.trim() ||
+      process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
     const recipient = payload.externalThreadId?.trim();
 
     if (!token || !phoneNumberId) {
@@ -183,6 +189,7 @@ export class WhatsAppCloudAdapter implements ChannelAdapter {
         type: "text",
         text: { preview_url: false, body: payload.content },
       }),
+      signal: AbortSignal.timeout(META_FETCH_TIMEOUT_MS),
     });
 
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -241,7 +248,10 @@ class MetaMessagingAdapter implements ChannelAdapter {
   async sendApprovedMessage(
     payload: VerifiedOutboundPayload
   ): Promise<AdapterDeliveryResult> {
-    const token = process.env[this.tokenEnvKey]?.trim() || process.env.META_PAGE_ACCESS_TOKEN?.trim();
+    const token =
+      payload.resolvedCredentials?.accessToken?.trim() ||
+      process.env[this.tokenEnvKey]?.trim() ||
+      process.env.META_PAGE_ACCESS_TOKEN?.trim();
     const recipientId = payload.externalThreadId?.trim();
 
     if (!token) {
@@ -276,6 +286,7 @@ class MetaMessagingAdapter implements ChannelAdapter {
         recipient: { id: recipientId },
         message: { text: payload.content },
       }),
+      signal: AbortSignal.timeout(META_FETCH_TIMEOUT_MS),
     });
 
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;

@@ -17,8 +17,10 @@ export class WebsiteChatAdapter implements ChannelAdapter {
   readonly requiredEnvRefs = [] as const;
 
   verifyWebhookSignature(): boolean {
-    // First-party Website Chat is authenticated through Next.js server session / signed token
-    return true;
+    // Fail-closed: first-party Website Chat is authenticated by the Next.js server
+    // session + RBAC (requirePermission("conversations:write")) in the inbound route,
+    // never by an unsigned external webhook contract.
+    return false;
   }
 
   async sendApprovedMessage(

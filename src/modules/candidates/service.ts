@@ -130,10 +130,13 @@ export async function listCandidates(
     req = req.eq("stage", query.stage);
   }
   if (query.q) {
-    const safeQ = query.q.replace(/[%_,]/g, "");
-    req = req.or(
-      `full_name.ilike.%${safeQ}%,email.ilike.%${safeQ}%,phone.ilike.%${safeQ}%,candidate_code.ilike.%${safeQ}%`
-    );
+    // Strip PostgREST `.or()` filter metacharacters in addition to wildcards.
+    const safeQ = query.q.replace(/[%_,()."\x27\\:*]/g, "").trim().slice(0, 120);
+    if (safeQ) {
+      req = req.or(
+        `full_name.ilike.%${safeQ}%,email.ilike.%${safeQ}%,phone.ilike.%${safeQ}%,candidate_code.ilike.%${safeQ}%`
+      );
+    }
   }
 
   const { data, count, error } = await req;
@@ -177,31 +180,36 @@ export async function getCandidateDetail(
         "id, doc_type, file_name, storage_path, mime_type, expires_at, verified_at, created_at"
       )
       .eq("candidate_id", id)
-      .order("created_at", { ascending: false }),
+      .order("created_at", { ascending: false })
+      .limit(100),
     supabase
       .from("applications")
       .select(
         "id, job_order_id, stage, ai_match_score, ai_match_reasoning, interview_scheduled_at, naitei_date, coe_submitted_at, created_at, job_orders(order_code, title, company_name, prefecture, tokutei_sector)"
       )
       .eq("candidate_id", id)
-      .order("created_at", { ascending: false }),
+      .order("created_at", { ascending: false })
+      .limit(100),
     supabase
       .from("messages")
       .select("id, conversation_id, direction, sender_name, original_content, delivery_status, created_at")
       .eq("candidate_id", id)
-      .order("created_at", { ascending: false }),
+      .order("created_at", { ascending: false })
+      .limit(100),
     supabase
       .from("conversations")
       .select("id, channel, direction, sender_name, content, created_at")
       .eq("candidate_id", id)
       .eq("record_kind", "legacy_message")
       .is("migrated_to_thread_id", null)
-      .order("created_at", { ascending: false }),
+      .order("created_at", { ascending: false })
+      .limit(100),
     supabase
       .from("activities")
       .select("id, activity_type, title, description, payload, created_at")
       .eq("candidate_id", id)
-      .order("created_at", { ascending: false }),
+      .order("created_at", { ascending: false })
+      .limit(100),
     supabase
       .from("approvals")
       .select(
@@ -209,8 +217,15 @@ export async function getCandidateDetail(
       )
       .eq("entity_type", "candidate")
       .eq("entity_id", id)
-      .order("created_at", { ascending: false }),
+      .order("created_at", { ascending: false })
+      .limit(100),
   ]);
+
+  const subqueryError =
+    docsRes.error ?? appsRes.error ?? messagesRes.error ?? legacyConvsRes.error ?? actsRes.error ?? apprRes.error;
+  if (subqueryError) {
+    throw classifyPostgrestError(subqueryError, "chi tiết ứng viên");
+  }
 
   const messageRows = (messagesRes.data ?? []) as Array<{
     id: string;
@@ -405,7 +420,8 @@ export async function addCandidateActivity(
 export async function requestCandidateDeletion(
   supabase: SupabaseClient,
   candidateId: string,
-  input: DeleteRequestInput
+  input: DeleteRequestInput,
+  requestedBy?: string | null
 ): Promise<CandidateApprovalItem> {
   await getCandidateById(supabase, candidateId);
 
@@ -414,6 +430,8 @@ export async function requestCandidateDeletion(
     .insert({
       entity_type: "candidate",
       entity_id: candidateId,
+      candidate_id: candidateId,
+      requested_by: requestedBy ?? null,
       approval_type: "candidate_deletion",
       status: "pending",
       request_notes: input.reason,

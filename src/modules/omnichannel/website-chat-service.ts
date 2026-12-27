@@ -100,7 +100,7 @@ export async function ingestWebsiteChatInbound(
       .single();
 
     if (threadErr || !createdThread) {
-      throw new Error(`Không thể khởi tạo hội thoại website_chat: ${threadErr?.message ?? "unknown"}`);
+      throw new Error("Không thể khởi tạo hội thoại website_chat.");
     }
     conversationId = createdThread.id as string;
 
@@ -139,7 +139,7 @@ export async function ingestWebsiteChatInbound(
     .single();
 
   if (msgErr || !messageRow) {
-    throw new Error(`Không thể lưu tin nhắn ứng viên: ${msgErr?.message ?? "unknown"}`);
+    throw new Error("Không thể lưu tin nhắn ứng viên.");
   }
 
   // 6. Store Vietnamese translation for staff review

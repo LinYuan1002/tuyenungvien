@@ -6,6 +6,7 @@ import {
   GeminiServiceError,
   getGeminiClient,
   getGeminiModel,
+  sanitizeGeminiErrorDetail,
 } from "@/lib/ai/gemini";
 import {
   resolveGeminiApiKeys,
@@ -16,6 +17,7 @@ import {
   buildPersonalizationPromptBlock,
   resolveUserAiProfile,
 } from "@/modules/ai-providers/profile";
+import { isUsableN8nSecret, signN8nPayload } from "@/lib/n8n/client";
 import { resolveSocialCredentials } from "@/modules/omnichannel/channel-credentials";
 import {
   buildMarketingContentSystemPrompt,
@@ -59,6 +61,94 @@ export interface MarketingVideoStatus {
   videoDataUrl?: string;
   videoUri?: string;
   error?: string;
+}
+
+const OUTBOUND_MEDIA_TIMEOUT_MS = 12_000;
+const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // 20 MB
+const ALLOWED_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const ALLOWED_VIDEO_MIME_TYPES = new Set(["video/mp4", "video/webm"]);
+
+function normalizeAllowedMime(
+  rawMime: string | undefined | null,
+  fallback: string,
+  allowed: Set<string>
+): string {
+  const base = (rawMime || "").split(";")[0]?.trim().toLowerCase();
+  if (base && allowed.has(base)) return base;
+  return fallback;
+}
+
+/**
+ * Only Google-hosted Gemini media URIs are allowed. Never forward the API key
+ * to an arbitrary https host returned inside model output (SSRF / key exfiltration).
+ */
+export function isAllowedGoogleMediaUri(uri: string): boolean {
+  try {
+    const parsed = new URL(uri);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "generativelanguage.googleapis.com" ||
+      host.endsWith(".googleapis.com")
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function fetchGeminiMediaAsBase64(
+  uri: string,
+  apiKey: string
+): Promise<{ base64: string; contentType: string | null } | null> {
+  if (!isAllowedGoogleMediaUri(uri)) return null;
+  try {
+    const res = await fetch(uri, {
+      headers: { "x-goog-api-key": apiKey },
+      redirect: "error",
+      signal: AbortSignal.timeout(OUTBOUND_MEDIA_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const declaredLength = Number(res.headers.get("content-length") || "0");
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_MEDIA_BYTES) {
+      return null;
+    }
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > MAX_MEDIA_BYTES) return null;
+    return {
+      base64: Buffer.from(buf).toString("base64"),
+      contentType:
+        res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ||
+        null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeHashtags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return ["#TokuteiGinou", "#KerjaDiJepang", "#RecruitmentOS"];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const token = item
+      .trim()
+      .replace(/^#+/, "")
+      .replace(/[^\p{L}\p{N}_]/gu, "");
+    if (!token) continue;
+    const tag = `#${token}`.slice(0, 60);
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+    if (out.length >= 10) break;
+  }
+  return out.length > 0
+    ? out
+    : ["#TokuteiGinou", "#KerjaDiJepang", "#RecruitmentOS"];
 }
 
 function stripJsonFences(raw: string): string {
@@ -125,16 +215,19 @@ export function parseMarketingContentJson(
   }
 
   for (const candidate of candidatesToTry) {
-    try {
-      const normalized = candidate.replace(/,\s*([}\]])/g, "$1");
-      const obj = JSON.parse(normalized);
-      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-        parsed = obj as Partial<GeneratedMarketingContent>;
-        break;
+    const attempts = [candidate, candidate.replace(/,\s*([}\]])/g, "$1")];
+    for (const attempt of attempts) {
+      try {
+        const obj = JSON.parse(attempt);
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          parsed = obj as Partial<GeneratedMarketingContent>;
+          break;
+        }
+      } catch {
+        // Try next candidate or fall back cleanly to safe defaults
       }
-    } catch {
-      // Try next candidate or fall back cleanly to raw text
     }
+    if (Object.keys(parsed).length > 0) break;
   }
 
   return {
@@ -145,12 +238,8 @@ export function parseMarketingContentJson(
     caption:
       typeof parsed.caption === "string" && parsed.caption.trim()
         ? parsed.caption.trim()
-        : rawText.trim() || "Cơ hội việc làm Tokutei Ginou tại Nhật Bản.",
-    hashtags: Array.isArray(parsed.hashtags)
-      ? parsed.hashtags
-          .filter((h): h is string => typeof h === "string" && h.trim().length > 0)
-          .map((h) => (h.startsWith("#") ? h.trim() : `#${h.trim()}`))
-      : ["#TokuteiGinou", "#KerjaDiJepang", "#RecruitmentOS"],
+        : "Cơ hội việc làm Tokutei Ginou tại Nhật Bản.",
+    hashtags: sanitizeHashtags(parsed.hashtags),
     callToAction:
       typeof parsed.callToAction === "string" && parsed.callToAction.trim()
         ? parsed.callToAction.trim()
@@ -172,12 +261,19 @@ export function parseMarketingContentJson(
       ? parsed.storyboard
           .filter(
             (s): s is { second: string; visual: string; voiceover: string } =>
-              Boolean(s && typeof s.second === "string" && typeof s.visual === "string")
+              Boolean(
+                s &&
+                  typeof s.second === "string" &&
+                  s.second.trim() &&
+                  typeof s.visual === "string" &&
+                  s.visual.trim()
+              )
           )
+          .slice(0, 5)
           .map((s) => ({
-            second: s.second,
-            visual: s.visual,
-            voiceover: typeof s.voiceover === "string" ? s.voiceover : "",
+            second: s.second.trim(),
+            visual: s.visual.trim(),
+            voiceover: typeof s.voiceover === "string" ? s.voiceover.trim() : "",
           }))
       : [],
     model,
@@ -224,12 +320,11 @@ export async function generateMarketingContent(
         }
         throw new GeminiServiceError({
           code: "UNKNOWN_ERROR",
-          message:
-            err instanceof Error
-              ? err.message
-              : "Không thể tạo nội dung từ nhà cung cấp AI cá nhân.",
+          message: "Không thể tạo nội dung từ nhà cung cấp AI cá nhân.",
           httpStatus: 502,
-          hint: "Kiểm tra lại API Key / Model cá nhân trong Settings → API Key AI.",
+          hint: err instanceof Error
+            ? sanitizeGeminiErrorDetail(err.message)
+            : "Kiểm tra lại API Key / Model cá nhân trong Settings → API Key AI.",
           cause: err,
         });
       }
@@ -242,9 +337,6 @@ export async function generateMarketingContent(
   );
 
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  const client = apiKey
-    ? new GoogleGenAI({ apiKey, httpOptions: { timeout: 22_000 } })
-    : getGeminiClient();
 
   let usedModel = primaryModel;
   let lastError: unknown = null;
@@ -253,11 +345,18 @@ export async function generateMarketingContent(
 
   try {
     for (const model of candidates) {
-      if (Date.now() - startedAt > DEADLINE_MS) {
+      const remainingMs = DEADLINE_MS - (Date.now() - startedAt);
+      if (remainingMs < 5_000) {
         break;
       }
       usedModel = model;
       try {
+        const client = apiKey
+          ? new GoogleGenAI({
+              apiKey,
+              httpOptions: { timeout: Math.min(22_000, remainingMs) },
+            })
+          : getGeminiClient();
         const supportsLowThinking =
           model.startsWith("gemini-4-") || model.startsWith("gemini-3.5-");
         const interaction = await client.interactions.create({
@@ -389,7 +488,11 @@ export async function generateMarketingImage(
           }
 
           for (const img of imageBlocks) {
-            const mimeType = img.mime_type || "image/png";
+            const mimeType = normalizeAllowedMime(
+              img.mime_type,
+              "image/png",
+              ALLOWED_IMAGE_MIME_TYPES
+            );
             if (img.data) {
               return {
                 mimeType,
@@ -398,20 +501,21 @@ export async function generateMarketingImage(
                 model,
               };
             }
-            if (img.uri && img.uri.startsWith("https://")) {
-              const mediaRes = await fetch(img.uri, {
-                headers: { "x-goog-api-key": keyItem.apiKey },
-              });
-              if (mediaRes.ok) {
-                const arrayBuffer = await mediaRes.arrayBuffer();
-                const base64 = Buffer.from(arrayBuffer).toString("base64");
+            if (img.uri) {
+              const fetched = await fetchGeminiMediaAsBase64(
+                img.uri,
+                keyItem.apiKey
+              );
+              if (fetched) {
                 const resolvedMime =
-                  mediaRes.headers.get("content-type")?.split(";")[0]?.trim() ||
-                  mimeType;
+                  fetched.contentType &&
+                  ALLOWED_IMAGE_MIME_TYPES.has(fetched.contentType)
+                    ? fetched.contentType
+                    : mimeType;
                 return {
                   mimeType: resolvedMime,
-                  base64,
-                  dataUrl: `data:${resolvedMime};base64,${base64}`,
+                  base64: fetched.base64,
+                  dataUrl: `data:${resolvedMime};base64,${fetched.base64}`,
                   model,
                 };
               }
@@ -483,7 +587,10 @@ export async function startMarketingVideo(
   try {
     for (const keyItem of keyCandidates) {
       try {
-        const client = new GoogleGenAI({ apiKey: keyItem.apiKey });
+        const client = new GoogleGenAI({
+          apiKey: keyItem.apiKey,
+          httpOptions: { timeout: 25_000 },
+        });
         const interaction = await client.interactions.create({
           model,
           response_format: {
@@ -504,6 +611,19 @@ export async function startMarketingVideo(
         };
       } catch (err) {
         lastError = err;
+        const msg = err instanceof Error ? err.message.toLowerCase() : "";
+        // Never retry another key for safety blocks or malformed requests.
+        const nonRetryable =
+          msg.includes("safety") ||
+          msg.includes("prohibited") ||
+          msg.includes("blocked") ||
+          msg.includes("recitation") ||
+          msg.includes("invalid_argument") ||
+          msg.includes("invalid_request") ||
+          msg.includes("invalid argument");
+        if (nonRetryable) {
+          throw err;
+        }
       }
     }
 
@@ -533,7 +653,10 @@ export async function getMarketingVideoStatus(
   try {
     for (const keyItem of keyCandidates) {
       try {
-        const client = new GoogleGenAI({ apiKey: keyItem.apiKey });
+        const client = new GoogleGenAI({
+          apiKey: keyItem.apiKey,
+          httpOptions: { timeout: 25_000 },
+        });
         const interaction = await client.interactions.get(interactionId);
         const status = interaction.status ?? "in_progress";
 
@@ -573,7 +696,11 @@ export async function getMarketingVideoStatus(
         }
 
         for (const vid of videoBlocks) {
-          const mimeType = vid.mime_type || "video/mp4";
+          const mimeType = normalizeAllowedMime(
+            vid.mime_type,
+            "video/mp4",
+            ALLOWED_VIDEO_MIME_TYPES
+          );
           if (vid.data) {
             return {
               interactionId,
@@ -583,26 +710,28 @@ export async function getMarketingVideoStatus(
             };
           }
           if (vid.uri) {
-            if (vid.uri.startsWith("https://")) {
-              const mediaRes = await fetch(vid.uri, {
-                headers: { "x-goog-api-key": keyItem.apiKey },
-              });
-              if (mediaRes.ok) {
-                const arrayBuffer = await mediaRes.arrayBuffer();
-                const base64 = Buffer.from(arrayBuffer).toString("base64");
-                return {
-                  interactionId,
-                  status: "completed",
-                  mimeType,
-                  videoDataUrl: `data:${mimeType};base64,${base64}`,
-                };
-              }
+            const fetched = await fetchGeminiMediaAsBase64(
+              vid.uri,
+              keyItem.apiKey
+            );
+            if (fetched) {
+              const resolvedMime =
+                fetched.contentType &&
+                ALLOWED_VIDEO_MIME_TYPES.has(fetched.contentType)
+                  ? fetched.contentType
+                  : mimeType;
+              return {
+                interactionId,
+                status: "completed",
+                mimeType: resolvedMime,
+                videoDataUrl: `data:${resolvedMime};base64,${fetched.base64}`,
+              };
             }
             return {
               interactionId,
-              status: "completed",
-              mimeType,
-              videoUri: vid.uri,
+              status: "failed",
+              error:
+                "Không thể tải luồng dữ liệu video từ máy chủ Google hợp lệ.",
             };
           }
         }
@@ -645,7 +774,7 @@ export async function getMarketingIntegrationFlags(userContext?: {
     gemini: geminiKeys.length > 0,
     n8n: Boolean(
       process.env.N8N_WEBHOOK_BASE_URL?.trim() &&
-        process.env.N8N_WEBHOOK_SECRET?.trim()
+        isUsableN8nSecret(process.env.N8N_WEBHOOK_SECRET)
     ),
     facebook: Boolean(fbCreds),
     instagram: Boolean(igCreds),
@@ -681,7 +810,7 @@ export async function dispatchMarketingPublish(input: {
     if (channel === "n8n") {
       const baseUrl = process.env.N8N_WEBHOOK_BASE_URL?.trim().replace(/\/+$/, "");
       const secret = process.env.N8N_WEBHOOK_SECRET?.trim();
-      if (!baseUrl || !secret) {
+      if (!baseUrl || !isUsableN8nSecret(secret)) {
         results.push({
           channel: "n8n",
           ok: false,
@@ -692,28 +821,31 @@ export async function dispatchMarketingPublish(input: {
       }
 
       try {
+        const payloadBody = JSON.stringify({
+          event: "marketing.post.approved",
+          approvedAt: new Date().toISOString(),
+          approvedBy: input.approvedByEmail,
+          jobOrderId: input.jobOrderId ?? null,
+          jobOrderCode: input.jobOrderCode ?? null,
+          language: input.language,
+          headline: input.headline,
+          caption: input.caption,
+          hashtags: input.hashtags,
+          fullMessage,
+          hasImage: Boolean(input.imageDataUrl || input.imagePublicUrl),
+          imagePublicUrl: input.imagePublicUrl ?? null,
+          imageDataUrl: input.imageDataUrl ?? null,
+          videoInteractionId: input.videoInteractionId ?? null,
+        });
+        const signature = signN8nPayload(payloadBody, secret);
         const res = await fetch(`${baseUrl}/marketing-publish`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-webhook-secret": secret,
+            "X-RecruitmentOS-Signature": signature,
           },
-          body: JSON.stringify({
-            event: "marketing.post.approved",
-            approvedAt: new Date().toISOString(),
-            approvedBy: input.approvedByEmail,
-            jobOrderId: input.jobOrderId ?? null,
-            jobOrderCode: input.jobOrderCode ?? null,
-            language: input.language,
-            headline: input.headline,
-            caption: input.caption,
-            hashtags: input.hashtags,
-            fullMessage,
-            hasImage: Boolean(input.imageDataUrl || input.imagePublicUrl),
-            imagePublicUrl: input.imagePublicUrl ?? null,
-            imageDataUrl: input.imageDataUrl ?? null,
-            videoInteractionId: input.videoInteractionId ?? null,
-          }),
+          body: payloadBody,
+          signal: AbortSignal.timeout(15_000),
         });
 
         if (!res.ok) {
@@ -722,7 +854,7 @@ export async function dispatchMarketingPublish(input: {
             channel: "n8n",
             ok: false,
             status: "failed",
-            message: `n8n webhook trả về HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ""}`,
+            message: `n8n webhook trả về HTTP ${res.status}${text ? `: ${sanitizeGeminiErrorDetail(text).slice(0, 120)}` : ""}`,
           });
         } else {
           results.push({
@@ -739,7 +871,7 @@ export async function dispatchMarketingPublish(input: {
           status: "failed",
           message:
             err instanceof Error
-              ? `Lỗi kết nối n8n: ${err.message}`
+              ? `Lỗi kết nối n8n: ${sanitizeGeminiErrorDetail(err.message)}`
               : "Không thể kết nối tới n8n webhook.",
         });
       }
@@ -770,17 +902,19 @@ export async function dispatchMarketingPublish(input: {
           ? {
               url: input.imagePublicUrl,
               caption: fullMessage,
-              access_token: pageToken,
             }
           : {
               message: fullMessage,
-              access_token: pageToken,
             };
 
         const res = await fetch(endpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pageToken}`,
+          },
           body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(15_000),
         });
 
         const data = (await res.json().catch(() => ({}))) as {
@@ -795,8 +929,10 @@ export async function dispatchMarketingPublish(input: {
             ok: false,
             status: "failed",
             message:
-              data.error?.message ||
-              `Meta Graph API trả về lỗi HTTP ${res.status}.`,
+              sanitizeGeminiErrorDetail(
+                data.error?.message ||
+                  `Meta Graph API trả về lỗi HTTP ${res.status}.`
+              ),
           });
         } else {
           results.push({
@@ -814,7 +950,7 @@ export async function dispatchMarketingPublish(input: {
           status: "failed",
           message:
             err instanceof Error
-              ? `Lỗi kết nối Meta Graph API: ${err.message}`
+              ? `Lỗi kết nối Meta Graph API: ${sanitizeGeminiErrorDetail(err.message)}`
               : "Không thể kết nối Meta Graph API.",
         });
       }
@@ -851,12 +987,15 @@ export async function dispatchMarketingPublish(input: {
           `https://graph.facebook.com/v21.0/${encodeURIComponent(igAccountId)}/media`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${pageToken}`,
+            },
             body: JSON.stringify({
               image_url: input.imagePublicUrl,
               caption: fullMessage,
-              access_token: pageToken,
             }),
+            signal: AbortSignal.timeout(15_000),
           }
         );
         const createData = (await createRes.json().catch(() => ({}))) as {
@@ -868,9 +1007,10 @@ export async function dispatchMarketingPublish(input: {
             channel: "instagram",
             ok: false,
             status: "failed",
-            message:
+            message: sanitizeGeminiErrorDetail(
               createData.error?.message ||
-              "Không thể tạo media container trên Instagram.",
+                "Không thể tạo media container trên Instagram."
+            ),
           });
           continue;
         }
@@ -879,11 +1019,14 @@ export async function dispatchMarketingPublish(input: {
           `https://graph.facebook.com/v21.0/${encodeURIComponent(igAccountId)}/media_publish`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${pageToken}`,
+            },
             body: JSON.stringify({
               creation_id: createData.id,
-              access_token: pageToken,
             }),
+            signal: AbortSignal.timeout(15_000),
           }
         );
         const publishData = (await publishRes.json().catch(() => ({}))) as {
@@ -896,9 +1039,10 @@ export async function dispatchMarketingPublish(input: {
             channel: "instagram",
             ok: false,
             status: "failed",
-            message:
+            message: sanitizeGeminiErrorDetail(
               publishData.error?.message ||
-              "Không thể xuất bản bài viết lên Instagram.",
+                "Không thể xuất bản bài viết lên Instagram."
+            ),
           });
         } else {
           results.push({
@@ -916,7 +1060,7 @@ export async function dispatchMarketingPublish(input: {
           status: "failed",
           message:
             err instanceof Error
-              ? `Lỗi kết nối Instagram API: ${err.message}`
+              ? `Lỗi kết nối Instagram API: ${sanitizeGeminiErrorDetail(err.message)}`
               : "Không thể kết nối Instagram Graph API.",
         });
       }

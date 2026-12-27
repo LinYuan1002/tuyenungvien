@@ -36,9 +36,9 @@ export async function POST(request: NextRequest) {
     }
 
     const { candidate_id, conversation_id, rating, comment } = parsed.data;
-    let saved = false;
+    const isUuidCandidate = UUID_REGEX.test(candidate_id);
 
-    if (UUID_REGEX.test(candidate_id)) {
+    if (isUuidCandidate) {
       const { error } = await supabase.from("activities").insert({
         candidate_id,
         activity_type: "ai_screening",
@@ -49,14 +49,25 @@ export async function POST(request: NextRequest) {
           conversation_id: conversation_id ?? null,
         },
       });
-      if (!error) saved = true;
+      if (error) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: {
+              code: "PERSISTENCE_FAILED",
+              message: "Không thể lưu đánh giá AI vào cơ sở dữ liệu.",
+            },
+          },
+          { status: 500 }
+        );
+      }
     }
 
     return NextResponse.json(
       {
         ok: true,
         rating,
-        persistence: { saved },
+        persistence: { saved: isUuidCandidate },
       },
       { status: 200 }
     );

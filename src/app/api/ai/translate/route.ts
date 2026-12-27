@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { GeminiServiceError } from "@/lib/ai/gemini";
 import { AuthError, authErrorToResponse, requirePermission } from "@/lib/auth/session";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { translateMessage } from "@/modules/multilingual/translation-engine";
 
 export const runtime = "nodejs";
@@ -16,7 +17,24 @@ const translateSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    await requirePermission("ai:consult");
+    const ctx = await requirePermission("ai:consult");
+
+    const rate = checkRateLimit(`${ctx.user.id}:ai:translate`, 30, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
 
     const body = await request.json().catch(() => null);
     const parsed = translateSchema.safeParse(body);

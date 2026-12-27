@@ -190,7 +190,13 @@ export function ConsultantInboxClient() {
       const res = await fetch(`/api/inbox/threads/${threadId}`, { cache: "no-store" });
       const json = await res.json();
       if (res.ok && json.ok) {
-        setActiveThread(json.data.thread);
+        // API returns `candidate` as a sibling of `thread`; keep candidate
+        // context attached so name/sector/Tokutei-aware AI never loses it.
+        setActiveThread({
+          ...(json.data.thread as ThreadSummary),
+          candidate:
+            (json.data.candidate as ThreadSummary["candidate"] | null) ?? null,
+        });
         setMessages(json.data.messages ?? []);
         setDrafts(json.data.drafts ?? []);
         if (json.data.thread?.primary_language) {

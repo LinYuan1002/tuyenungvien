@@ -41,8 +41,13 @@ export async function POST(
       );
     }
 
-    const { supabase } = await requirePermission("candidates:request_delete");
-    const approval = await requestCandidateDeletion(supabase, parsedId.data, parsed.data);
+    const ctx = await requirePermission("candidates:request_delete");
+    const approval = await requestCandidateDeletion(
+      ctx.supabase,
+      parsedId.data,
+      parsed.data,
+      ctx.profile.id
+    );
     return NextResponse.json({ ok: true, data: approval }, { status: 201 });
   } catch (error) {
     const { status, body } = handleSupabaseRouteError(error);

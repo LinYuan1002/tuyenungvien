@@ -42,12 +42,24 @@ export async function middleware(request: NextRequest) {
         { status: 503 }
       );
     }
-    return NextResponse.next();
+    // Fail-closed for protected pages (never bypass auth on missing config).
+    if (pathname === "/login") {
+      return NextResponse.next();
+    }
+    const loginUrl = request.nextUrl.clone();
+    loginUrl.pathname = "/login";
+    loginUrl.search = "";
+    return NextResponse.redirect(loginUrl);
   }
 
   let response = NextResponse.next({ request });
 
   const supabase = createServerClient(supabaseUrl, publishableKey, {
+    cookieOptions: {
+      path: "/",
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+    },
     cookies: {
       getAll() {
         return request.cookies.getAll();

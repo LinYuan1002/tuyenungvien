@@ -4,6 +4,9 @@ import crypto from "node:crypto";
 const ENCRYPTION_VERSION = "v1";
 
 function deriveAesKey(): Buffer {
+  // Prefer a dedicated AI_KEY_ENCRYPTION_SECRET (separate from Supabase/n8n secrets).
+  // Fallback order is kept for backwards compatibility with already-encrypted rows:
+  // changing the effective secret would make stored ciphertexts undecryptable.
   const secret =
     process.env.AI_KEY_ENCRYPTION_SECRET?.trim() ||
     process.env.SUPABASE_SECRET_KEY?.trim() ||
@@ -60,10 +63,11 @@ export function decryptApiKey(payload: string): string {
 
 export function maskApiKey(plainApiKey: string): string {
   const trimmed = plainApiKey.trim();
-  if (trimmed.length <= 8) {
+  // Short keys (min schema length is 10) must never reveal most of their characters.
+  if (trimmed.length <= 12) {
     return "••••••••";
   }
-  const prefix = trimmed.slice(0, 6);
+  const prefix = trimmed.slice(0, 4);
   const suffix = trimmed.slice(-4);
   return `${prefix}••••${suffix}`;
 }

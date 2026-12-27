@@ -89,3 +89,46 @@ Xem lịch sử chạy và cảnh báo lỗi:
 ```bash
 curl http://localhost:3000/api/webhooks/n8n/executions
 ```
+
+
+---
+
+## 6. Webhook `/marketing-publish` & Mã Hóa HMAC (Bản vá bảo mật)
+
+Khi bấm **Đăng bài** trong mục **Marketing** (chỉ `SUPER_ADMIN`/`ADMIN`), Recruitment OS gửi `POST` tới `${N8N_WEBHOOK_BASE_URL}/marketing-publish` với:
+
+- Header `X-RecruitmentOS-Signature`: `HMAC-SHA256(rawBody, N8N_WEBHOOK_SECRET)` dạng hex (không còn gửi shared secret thô `x-webhook-secret`).
+- Body JSON: `{ event: "marketing.post.approved", approvedAt, approvedBy, jobOrderId, jobOrderCode, language, headline, caption, hashtags, fullMessage, hasImage, imagePublicUrl, imageDataUrl, videoInteractionId }`.
+
+Trên workflow n8n `/marketing-publish`, cần xác thực chữ ký bằng raw body trước khi đăng:
+
+1. Bật **Raw Body** / đọc raw request body (không parse rồi `JSON.stringify` lại vì có thể đổi thứ tự/khoảng trắng).
+2. Tính `hex(HMAC-SHA256(rawBody, $env.N8N_WEBHOOK_SECRET))` và so sánh timing-safe với header `X-RecruitmentOS-Signature`; nếu sai trả `401`.
+3. Chỉ sau khi xác thực mới đăng lên Facebook/Instagram hoặc kênh đích.
+
+> **Lưu ý:** `N8N_WEBHOOK_SECRET` phải ≥ 16 ký tự và không được là giá trị mẫu (`change-me-to-a-strong-random-secret`...). Nếu chưa cấu hình đủ, Recruitment OS sẽ trả trạng thái `not_configured` thay vì gửi webhook.
+
+### 6.1. Biến môi trường bảo mật bổ sung (khuyến nghị)
+
+```env
+# Khóa riêng AES-256-GCM cho user AI keys & channel credentials (tối thiểu 32 bytes)
+AI_KEY_ENCRYPTION_SECRET=""
+
+# Meta (WhatsApp / Messenger / Instagram) — có thể cấu hình qua Settings → Kết nối Mạng xã hội
+META_APP_SECRET=""
+META_WEBHOOK_VERIFY_TOKEN=""
+META_PAGE_ID=""
+META_PAGE_ACCESS_TOKEN=""
+META_INSTAGRAM_ACCOUNT_ID=""
+WHATSAPP_PHONE_NUMBER_ID=""
+WHATSAPP_CLOUD_ACCESS_TOKEN=""
+
+# Zalo Official Account
+ZALO_OA_APP_ID=""
+ZALO_OA_SECRET_KEY=""
+ZALO_OA_ACCESS_TOKEN=""
+ZALO_OA_ID=""
+```
+
+- Webhook Meta/Zalo ưu tiên xác thực bằng app secret lưu mã hóa trong `channel_accounts` (Settings) và fallback về biến môi trường.
+- Tin gửi ra kênh (kể cả `messages/deliver`) resolve credentials từ DB trước rồi mới fallback env.

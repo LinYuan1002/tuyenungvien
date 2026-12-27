@@ -43,7 +43,7 @@ export async function GET() {
           ok: false,
           error: {
             code: "AI_KEYS_LIST_FAILED",
-            message: error.message || "Không thể tải danh sách API key của bạn.",
+            message: "Không thể tải danh sách API key của bạn.",
           },
         },
         { status: 500 }
@@ -96,12 +96,33 @@ export async function POST(request: NextRequest) {
     const encryptedApiKey = encryptApiKey(input.apiKey);
     const maskedKey = maskApiKey(input.apiKey);
 
+    let previousDefaultIds: string[] = [];
     if (input.isDefault) {
-      await ctx.supabase
+      const { data: prevDefaults } = await ctx.supabase
         .from("user_ai_connections")
-        .update({ is_default: false })
+        .select("id")
         .eq("user_id", ctx.user.id)
         .eq("is_default", true);
+      previousDefaultIds = (prevDefaults ?? []).map((row) => row.id as string);
+      if (previousDefaultIds.length > 0) {
+        const { error: resetErr } = await ctx.supabase
+          .from("user_ai_connections")
+          .update({ is_default: false })
+          .eq("user_id", ctx.user.id)
+          .in("id", previousDefaultIds);
+        if (resetErr) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: {
+                code: "AI_KEY_CREATE_FAILED",
+                message: "Không thể lưu API key.",
+              },
+            },
+            { status: 500 }
+          );
+        }
+      }
     }
 
     const { data, error } = await ctx.supabase
@@ -122,6 +143,14 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (error) {
+      if (input.isDefault && previousDefaultIds.length > 0) {
+        // Best-effort rollback so a failed insert never leaves the user without a default key.
+        await ctx.supabase
+          .from("user_ai_connections")
+          .update({ is_default: true })
+          .eq("user_id", ctx.user.id)
+          .in("id", previousDefaultIds);
+      }
       if (
         error.code === "42P01" ||
         error.message?.toLowerCase().includes("user_ai_connections")
@@ -143,7 +172,7 @@ export async function POST(request: NextRequest) {
           ok: false,
           error: {
             code: "AI_KEY_CREATE_FAILED",
-            message: error.message || "Không thể lưu API key.",
+            message: "Không thể lưu API key.",
           },
         },
         { status: 500 }
@@ -158,8 +187,7 @@ export async function POST(request: NextRequest) {
         ok: false,
         error: {
           code: "AI_KEY_CREATE_ERROR",
-          message:
-            error instanceof Error ? error.message : "Lỗi khi lưu API key.",
+          message: "Lỗi khi lưu API key.",
         },
       },
       { status: 500 }

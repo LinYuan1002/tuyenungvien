@@ -35,9 +35,22 @@ export function classifyRoute(pathname: string): RouteClassification {
 
 export function sanitizeNextPath(nextParam: string | null | undefined): string {
   if (!nextParam) return "/";
-  // Prevent open redirects (must start with single "/" and not "//")
-  if (nextParam.startsWith("/") && !nextParam.startsWith("//")) {
-    return nextParam;
+  // Prevent open redirects: must start with a single "/" and never "//"
+  if (!nextParam.startsWith("/") || nextParam.startsWith("//")) {
+    return "/";
   }
-  return "/";
+  // Reject backslashes and control characters: WHATWG URL treats "/\evil.com"
+  // and "/\t/evil.com" as protocol-relative URLs ("//evil.com").
+  if (/[\\\u0000-\u001f\u007f]/.test(nextParam)) {
+    return "/";
+  }
+  try {
+    const parsed = new URL(nextParam, "http://internal.invalid");
+    if (parsed.origin !== "http://internal.invalid") {
+      return "/";
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/";
+  }
 }

@@ -9,6 +9,7 @@ import {
   getGeminiModel,
   testGeminiConnection,
 } from "@/lib/ai/gemini";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,7 +19,24 @@ export async function GET() {
   const model = getGeminiModel();
 
   try {
-    await requirePermission("system:diagnostics");
+    const ctx = await requirePermission("system:diagnostics");
+    const rate = checkRateLimit(`${ctx.user.id}:ai:test`, 20, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          model,
+          error: {
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
     const result = await testGeminiConnection(model);
     return NextResponse.json(result, { status: 200 });
   } catch (error) {

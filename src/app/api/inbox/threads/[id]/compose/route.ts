@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { GeminiServiceError } from "@/lib/ai/gemini";
 import { AuthError, authErrorToResponse, requirePermission } from "@/lib/auth/session";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { canonicalizeDraftText, computeDraftContentSha256 } from "@/modules/ai/canonical-hash";
 import { evaluateDraftRisk } from "@/modules/ai/risk-guard";
@@ -29,6 +30,22 @@ export async function POST(
 ) {
   try {
     const ctx = await requirePermission("conversations:write");
+    const rate = checkRateLimit(`${ctx.user.id}:inbox:compose`, 20, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
     const { id: threadId } = await context.params;
     const body = await request.json().catch(() => null);
     const parsed = composeSchema.safeParse(body);
@@ -75,8 +92,9 @@ export async function POST(
     const risk = evaluateDraftRisk({
       candidateMessage: "",
       draftReply: `${canonicalDraft}\n${parsed.data.staffReplyVi}`,
-      kbChunkCount: 1,
-      hasStaffEscalationNotice: true,
+      // Staff-authored drafts have no Knowledge Base chunks attached -> always evaluated honestly.
+      kbChunkCount: 0,
+      hasStaffEscalationNotice: false,
     });
 
     const contentSha256 = computeDraftContentSha256({
@@ -119,17 +137,40 @@ export async function POST(
           .maybeSingle();
 
         if (activeAppr) {
-          parentRevId = latestRev.id as string;
-          versionNumber = Number(latestRev.version_number) + 1;
+          // Never chain a brand-new message onto a revision that was already delivered.
+          const { data: deliveredLog } = await admin
+            .from("message_delivery_logs")
+            .select("id")
+            .eq("draft_revision_id", latestRev.id)
+            .limit(1)
+            .maybeSingle();
+
+          if (!deliveredLog) {
+            parentRevId = latestRev.id as string;
+            versionNumber = Number(latestRev.version_number) + 1;
+          }
         }
       }
     } else {
+      // Defense-in-depth: parentRevisionId must belong to the same thread (same conversation)
       const { data: pRow } = await admin
         .from("ai_draft_revisions")
-        .select("version_number")
+        .select("conversation_id, version_number")
         .eq("id", parentRevId)
         .maybeSingle();
-      if (pRow) versionNumber = Number(pRow.version_number) + 1;
+      if (!pRow || pRow.conversation_id !== threadId) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: {
+              code: "INVALID_PARENT_REVISION",
+              message: "Phiên bản nháp gốc không thuộc hội thoại này.",
+            },
+          },
+          { status: 400 }
+        );
+      }
+      versionNumber = Number(pRow.version_number) + 1;
     }
 
     const { data: revRow, error: revErr } = await admin
@@ -156,7 +197,7 @@ export async function POST(
 
     if (revErr || !revRow) {
       return NextResponse.json(
-        { ok: false, error: { code: "COMPOSE_REVISION_FAILED", message: revErr?.message || "Không thể lưu bản dịch nháp." } },
+        { ok: false, error: { code: "COMPOSE_REVISION_FAILED", message: "Không thể lưu bản dịch nháp." } },
         { status: 409 }
       );
     }
@@ -181,7 +222,7 @@ export async function POST(
 
       if (apprErr || !apprRow) {
         return NextResponse.json(
-          { ok: false, error: { code: "APPROVAL_CREATE_FAILED", message: apprErr?.message || "Không thể tạo yêu cầu duyệt." } },
+          { ok: false, error: { code: "APPROVAL_CREATE_FAILED", message: "Không thể tạo yêu cầu duyệt." } },
           { status: 500 }
         );
       }

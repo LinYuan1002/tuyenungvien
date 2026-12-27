@@ -22,7 +22,14 @@ export function createSupabaseBrowserClient(): SupabaseClient {
   }
 
   if (!browserClient) {
-    browserClient = createBrowserClient(url, publishableKey);
+    browserClient = createBrowserClient(url, publishableKey, {
+      cookieOptions: {
+        path: "/",
+        sameSite: "lax",
+        secure:
+          typeof window !== "undefined" && window.location.protocol === "https:",
+      },
+    });
   }
 
   return browserClient;

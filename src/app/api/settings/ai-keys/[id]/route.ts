@@ -44,12 +44,34 @@ export async function PATCH(
     }
 
     const input = parsed.data;
+    let previousDefaultIds: string[] = [];
     if (input.isDefault === true) {
-      await ctx.supabase
+      const { data: prevDefaults } = await ctx.supabase
         .from("user_ai_connections")
-        .update({ is_default: false })
+        .select("id")
         .eq("user_id", ctx.user.id)
-        .eq("is_default", true);
+        .eq("is_default", true)
+        .neq("id", idCheck.data);
+      previousDefaultIds = (prevDefaults ?? []).map((row) => row.id as string);
+      if (previousDefaultIds.length > 0) {
+        const { error: resetErr } = await ctx.supabase
+          .from("user_ai_connections")
+          .update({ is_default: false })
+          .eq("user_id", ctx.user.id)
+          .in("id", previousDefaultIds);
+        if (resetErr) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: {
+                code: "AI_KEY_UPDATE_FAILED",
+                message: "Không thể cập nhật cấu hình API key.",
+              },
+            },
+            { status: 500 }
+          );
+        }
+      }
     }
 
     const updates: Record<string, unknown> = {};
@@ -66,15 +88,35 @@ export async function PATCH(
       .select(
         "id, provider, label, model_name, masked_key, is_default, is_active, created_at, updated_at"
       )
-      .single();
+      .maybeSingle();
 
     if (error || !data) {
+      if (input.isDefault === true && previousDefaultIds.length > 0) {
+        // Best-effort rollback of the default flag if promoting this key failed.
+        await ctx.supabase
+          .from("user_ai_connections")
+          .update({ is_default: true })
+          .eq("user_id", ctx.user.id)
+          .in("id", previousDefaultIds);
+      }
+      if (!error && !data) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: {
+              code: "NOT_FOUND",
+              message: "Không tìm thấy API key cần cập nhật.",
+            },
+          },
+          { status: 404 }
+        );
+      }
       return NextResponse.json(
         {
           ok: false,
           error: {
             code: "AI_KEY_UPDATE_FAILED",
-            message: error?.message || "Không thể cập nhật cấu hình API key.",
+            message: "Không thể cập nhật cấu hình API key.",
           },
         },
         { status: 500 }
@@ -112,11 +154,13 @@ export async function DELETE(
       );
     }
 
-    const { error } = await ctx.supabase
+    const { data: deleted, error } = await ctx.supabase
       .from("user_ai_connections")
       .delete()
       .eq("id", idCheck.data)
-      .eq("user_id", ctx.user.id);
+      .eq("user_id", ctx.user.id)
+      .select("id")
+      .maybeSingle();
 
     if (error) {
       return NextResponse.json(
@@ -124,10 +168,23 @@ export async function DELETE(
           ok: false,
           error: {
             code: "AI_KEY_DELETE_FAILED",
-            message: error.message || "Không thể xóa API key.",
+            message: "Không thể xóa API key.",
           },
         },
         { status: 500 }
+      );
+    }
+
+    if (!deleted) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "NOT_FOUND",
+            message: "Không tìm thấy API key cần xóa.",
+          },
+        },
+        { status: 404 }
       );
     }
 

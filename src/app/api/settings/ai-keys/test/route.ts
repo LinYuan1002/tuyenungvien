@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { AuthError, authErrorToResponse, requireAuth } from "@/lib/auth/session";
+import { sanitizeGeminiErrorDetail } from "@/lib/ai/gemini";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { decryptApiKey } from "@/modules/ai-providers/crypto";
 import { testProviderConnection } from "@/modules/ai-providers/client";
 import type { AiProviderCode } from "@/modules/ai-providers/registry";
@@ -22,6 +24,22 @@ const testSchema = z.union([
 export async function POST(request: NextRequest) {
   try {
     const ctx = await requireAuth();
+    const rate = checkRateLimit(`${ctx.user.id}:settings:ai-key-test`, 15, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
     const body = await request.json().catch(() => null);
     const parsed = testSchema.safeParse(body);
 
@@ -88,7 +106,8 @@ export async function POST(request: NextRequest) {
           code: "AI_KEY_TEST_FAILED",
           message:
             error instanceof Error
-              ? error.message
+              ? sanitizeGeminiErrorDetail(error.message) ||
+                "Kiểm tra kết nối API key thất bại."
               : "Kiểm tra kết nối API key thất bại.",
         },
       },

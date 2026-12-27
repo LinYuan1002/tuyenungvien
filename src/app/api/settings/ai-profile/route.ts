@@ -61,7 +61,7 @@ export async function GET() {
           ok: false,
           error: {
             code: "AI_PROFILE_GET_FAILED",
-            message: error.message || "Không thể tải hồ sơ cá nhân hóa AI.",
+            message: "Không thể tải hồ sơ cá nhân hóa AI.",
           },
         },
         { status: 500 }
@@ -167,7 +167,7 @@ export async function PUT(request: NextRequest) {
           ok: false,
           error: {
             code: "AI_PROFILE_SAVE_FAILED",
-            message: error.message || "Không thể lưu cấu hình cá nhân hóa AI.",
+            message: "Không thể lưu cấu hình cá nhân hóa AI.",
           },
         },
         { status: 500 }

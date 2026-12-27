@@ -1,3 +1,4 @@
+import "server-only";
 import { z } from "zod";
 
 const serverEnvSchema = z.object({
@@ -15,6 +16,21 @@ const serverEnvSchema = z.object({
   GEMINI_MODEL_REASONING: z.string().min(1).default("gemini-4-neon"),
   N8N_WEBHOOK_BASE_URL: z.string().url().optional(),
   N8N_WEBHOOK_SECRET: z.string().min(1).optional(),
+  // Optional server-side integration secrets (also may be configured in Settings).
+  AI_KEY_ENCRYPTION_SECRET: z.string().min(1).optional(),
+  META_APP_SECRET: z.string().min(1).optional(),
+  META_WEBHOOK_VERIFY_TOKEN: z.string().min(1).optional(),
+  META_PAGE_ID: z.string().min(1).optional(),
+  META_PAGE_ACCESS_TOKEN: z.string().min(1).optional(),
+  META_INSTAGRAM_ACCOUNT_ID: z.string().min(1).optional(),
+  INSTAGRAM_PAGE_ACCESS_TOKEN: z.string().min(1).optional(),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().min(1).optional(),
+  WHATSAPP_CLOUD_ACCESS_TOKEN: z.string().min(1).optional(),
+  WHATSAPP_ACCESS_TOKEN: z.string().min(1).optional(),
+  ZALO_OA_APP_ID: z.string().min(1).optional(),
+  ZALO_OA_SECRET_KEY: z.string().min(1).optional(),
+  ZALO_OA_ACCESS_TOKEN: z.string().min(1).optional(),
+  ZALO_OA_ID: z.string().min(1).optional(),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
@@ -38,6 +54,25 @@ function parseEnv(): ServerEnv {
     GEMINI_MODEL_REASONING: process.env.GEMINI_MODEL_REASONING || undefined,
     N8N_WEBHOOK_BASE_URL: process.env.N8N_WEBHOOK_BASE_URL || undefined,
     N8N_WEBHOOK_SECRET: process.env.N8N_WEBHOOK_SECRET || undefined,
+    AI_KEY_ENCRYPTION_SECRET:
+      process.env.AI_KEY_ENCRYPTION_SECRET || undefined,
+    META_APP_SECRET: process.env.META_APP_SECRET || undefined,
+    META_WEBHOOK_VERIFY_TOKEN:
+      process.env.META_WEBHOOK_VERIFY_TOKEN || undefined,
+    META_PAGE_ID: process.env.META_PAGE_ID || undefined,
+    META_PAGE_ACCESS_TOKEN: process.env.META_PAGE_ACCESS_TOKEN || undefined,
+    META_INSTAGRAM_ACCOUNT_ID:
+      process.env.META_INSTAGRAM_ACCOUNT_ID || undefined,
+    INSTAGRAM_PAGE_ACCESS_TOKEN:
+      process.env.INSTAGRAM_PAGE_ACCESS_TOKEN || undefined,
+    WHATSAPP_PHONE_NUMBER_ID: process.env.WHATSAPP_PHONE_NUMBER_ID || undefined,
+    WHATSAPP_CLOUD_ACCESS_TOKEN:
+      process.env.WHATSAPP_CLOUD_ACCESS_TOKEN || undefined,
+    WHATSAPP_ACCESS_TOKEN: process.env.WHATSAPP_ACCESS_TOKEN || undefined,
+    ZALO_OA_APP_ID: process.env.ZALO_OA_APP_ID || undefined,
+    ZALO_OA_SECRET_KEY: process.env.ZALO_OA_SECRET_KEY || undefined,
+    ZALO_OA_ACCESS_TOKEN: process.env.ZALO_OA_ACCESS_TOKEN || undefined,
+    ZALO_OA_ID: process.env.ZALO_OA_ID || undefined,
   });
 
   if (!parsed.success) {

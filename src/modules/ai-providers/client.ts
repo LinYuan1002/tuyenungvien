@@ -1,7 +1,7 @@
 import "server-only";
 import { GoogleGenAI } from "@google/genai";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { getGeminiModel } from "@/lib/ai/gemini";
+import { getGeminiModel, sanitizeGeminiErrorDetail } from "@/lib/ai/gemini";
 import { decryptApiKey } from "./crypto";
 import type { AiProviderCode } from "./registry";
 
@@ -108,7 +108,7 @@ export async function resolveUserAiProvider(
   }
 
   const systemKey = process.env.GEMINI_API_KEY?.trim();
-  if (!systemKey) return null;
+  if (!systemKey || systemKey === "your-gemini-api-key") return null;
 
   return {
     source: "system_default",
@@ -167,6 +167,7 @@ export async function runCustomProviderText(options: {
 
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
+    signal: AbortSignal.timeout(35_000),
     headers: {
       Authorization: `Bearer ${options.apiKey}`,
       "Content-Type": "application/json",
@@ -177,6 +178,9 @@ export async function runCustomProviderText(options: {
       model: options.modelName,
       messages,
       temperature: 0.4,
+      ...(options.responseFormat
+        ? { response_format: { type: "json_object" } }
+        : {}),
     }),
   });
 
@@ -186,9 +190,9 @@ export async function runCustomProviderText(options: {
   };
 
   if (!res.ok) {
-    throw new Error(
-      json.error?.message || `OpenRouter trả về lỗi HTTP ${res.status}.`
-    );
+    const rawDetail =
+      json.error?.message || `OpenRouter trả về lỗi HTTP ${res.status}.`;
+    throw new Error(sanitizeGeminiErrorDetail(rawDetail));
   }
 
   const text = json.choices?.[0]?.message?.content?.trim() ?? "";

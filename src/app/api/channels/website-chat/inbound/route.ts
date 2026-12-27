@@ -52,7 +52,7 @@ export async function POST(request: NextRequest) {
         ok: false,
         error: {
           code: "WEBSITE_CHAT_INBOUND_ERROR",
-          message: error instanceof Error ? error.message : "Không thể xử lý tin nhắn Website Chat.",
+          message: "Không thể xử lý tin nhắn Website Chat.",
         },
       },
       { status: 500 }

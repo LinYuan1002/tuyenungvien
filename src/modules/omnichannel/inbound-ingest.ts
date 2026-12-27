@@ -1,5 +1,5 @@
 import "server-only";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { runRecruitmentConsultant } from "@/modules/ai/orchestrator";
 import { STAFF_REVIEW_LANGUAGE } from "@/modules/multilingual/config";
@@ -59,7 +59,10 @@ export async function ingestVerifiedWebhookMessage(params: {
     .digest("hex");
 
   // 1. Idempotency gate via channel_webhook_events UNIQUE(channel_code, external_event_id)
-  const { data: evtRow, error: evtErr } = await admin
+  //    A previously FAILED event may be reprocessed when the provider retries; processed/duplicate
+  //    events stay de-duplicated.
+  let evtRowId: string | null = null;
+  const { data: insertedEvt, error: evtErr } = await admin
     .from("channel_webhook_events")
     .insert({
       channel_code: event.channelCode,
@@ -74,9 +77,34 @@ export async function ingestVerifiedWebhookMessage(params: {
 
   if (evtErr) {
     if (evtErr.code === "23505") {
-      return { status: "duplicate" as const, externalMessageId: event.externalMessageId };
+      const { data: existingEvt } = await admin
+        .from("channel_webhook_events")
+        .select("id, processing_status")
+        .eq("channel_code", event.channelCode)
+        .eq("external_event_id", event.externalMessageId)
+        .maybeSingle();
+
+      if (existingEvt && existingEvt.processing_status === "failed") {
+        const { error: retryErr } = await admin
+          .from("channel_webhook_events")
+          .update({
+            processing_status: "received",
+            error_message: null,
+            signature_valid: signatureValid,
+          })
+          .eq("id", existingEvt.id);
+        if (retryErr) {
+          throw new Error("Failed to reset failed webhook event for retry.");
+        }
+        evtRowId = existingEvt.id as string;
+      } else {
+        return { status: "duplicate" as const, externalMessageId: event.externalMessageId };
+      }
+    } else {
+      throw new Error("Failed to record channel_webhook_events.");
     }
-    throw new Error(`Failed to record channel_webhook_events: ${evtErr.message}`);
+  } else {
+    evtRowId = insertedEvt?.id as string;
   }
 
   try {
@@ -114,7 +142,8 @@ export async function ingestVerifiedWebhookMessage(params: {
     let candidateId = existingThread?.candidate_id as string | undefined;
 
     if (!conversationId || !candidateId) {
-      const codeSuffix = Date.now().toString().slice(-6);
+      // Random suffix avoids candidate_code collisions (the old ms-based suffix repeated every ~16 min).
+      const codeSuffix = randomBytes(4).toString("hex").toUpperCase();
       const { data: newCand, error: candErr } = await admin
         .from("candidates")
         .insert({
@@ -130,7 +159,7 @@ export async function ingestVerifiedWebhookMessage(params: {
         .single();
 
       if (candErr || !newCand) {
-        throw new Error(`Failed to create candidate lead: ${candErr?.message ?? "unknown"}`);
+        throw new Error("Failed to create candidate lead.");
       }
       candidateId = newCand.id as string;
 
@@ -157,7 +186,7 @@ export async function ingestVerifiedWebhookMessage(params: {
         .single();
 
       if (threadErr || !newThread) {
-        throw new Error(`Failed to create conversation thread: ${threadErr?.message ?? "unknown"}`);
+        throw new Error("Failed to create conversation thread.");
       }
       conversationId = newThread.id as string;
 
@@ -178,6 +207,9 @@ export async function ingestVerifiedWebhookMessage(params: {
     }
 
     // 5. Persist original inbound message + Vietnamese translation
+    //    On retry of a partially-processed event, reuse an already persisted message.
+    let msgId: string | null = null;
+    let messageAlreadyPersisted = false;
     const { data: msgRow, error: msgErr } = await admin
       .from("messages")
       .insert({
@@ -196,19 +228,39 @@ export async function ingestVerifiedWebhookMessage(params: {
       .select("id")
       .single();
 
-    if (msgErr || !msgRow) {
-      throw new Error(`Failed to insert inbound message: ${msgErr?.message ?? "unknown"}`);
+    if (msgErr) {
+      if (msgErr.code === "23505") {
+        const { data: existingMsg } = await admin
+          .from("messages")
+          .select("id")
+          .eq("conversation_id", conversationId)
+          .eq("external_message_id", event.externalMessageId)
+          .maybeSingle();
+        if (!existingMsg) {
+          throw new Error("Failed to resolve existing inbound message for retry.");
+        }
+        msgId = existingMsg.id as string;
+        messageAlreadyPersisted = true;
+      } else {
+        throw new Error("Failed to insert inbound message.");
+      }
+    } else if (msgRow) {
+      msgId = msgRow.id as string;
+    } else {
+      throw new Error("Failed to insert inbound message.");
     }
 
-    await admin.from("message_translations").insert({
-      message_id: msgRow.id,
-      source_language: detectedLang,
-      target_language: STAFF_REVIEW_LANGUAGE,
-      translated_content: inboundTranslation.translatedText,
-      translator_type: "ai",
-      model_used: inboundTranslation.modelUsed,
-      glossary_applied: inboundTranslation.glossaryApplied,
-    });
+    if (!messageAlreadyPersisted) {
+      await admin.from("message_translations").insert({
+        message_id: msgId,
+        source_language: detectedLang,
+        target_language: STAFF_REVIEW_LANGUAGE,
+        translated_content: inboundTranslation.translatedText,
+        translator_type: "ai",
+        model_used: inboundTranslation.modelUsed,
+        glossary_applied: inboundTranslation.glossaryApplied,
+      });
+    }
 
     await admin.from("candidate_communication_profiles").upsert(
       {
@@ -233,7 +285,7 @@ export async function ingestVerifiedWebhookMessage(params: {
       .insert({
         task_type: "consult",
         conversation_id: conversationId,
-        message_id: msgRow.id,
+        message_id: msgId,
         candidate_id: candidateId,
         model: consultation.modelUsed,
         prompt_version: "v2.0",
@@ -254,12 +306,13 @@ export async function ingestVerifiedWebhookMessage(params: {
       .map((c) => c.chunkId)
       .filter((id): id is string => typeof id === "string" && id.length > 0);
 
-    const { data: revRow } = await admin
+    let revRow: { id: string; content_sha256: string | null } | null = null;
+    const { data: insertedRev, error: revErr } = await admin
       .from("ai_draft_revisions")
       .insert({
         conversation_id: conversationId,
         candidate_id: candidateId,
-        trigger_message_id: msgRow.id,
+        trigger_message_id: msgId,
         ai_task_id: taskRow?.id ?? null,
         draft_kind: "outbound_reply",
         version_number: 1,
@@ -276,29 +329,58 @@ export async function ingestVerifiedWebhookMessage(params: {
       .select("id, content_sha256")
       .single();
 
+    if (revErr) {
+      if (revErr.code === "23505") {
+        // Retry: deterministic revision for this trigger message already exists.
+        const { data: existingRev } = await admin
+          .from("ai_draft_revisions")
+          .select("id, content_sha256")
+          .eq("conversation_id", conversationId)
+          .eq("trigger_message_id", msgId)
+          .eq("version_number", 1)
+          .maybeSingle();
+        revRow = existingRev ?? null;
+      } else {
+        throw new Error("Failed to persist AI draft revision.");
+      }
+    } else {
+      revRow = insertedRev;
+    }
+
     if (revRow && !consultation.risk.isBlocked) {
-      await admin.from("approvals").insert({
-        entity_type: "ai_draft",
-        entity_id: revRow.id,
-        candidate_id: candidateId,
-        approval_type: "outbound_reply",
-        status: "pending",
-        draft_revision_id: revRow.id,
-        content_sha256: revRow.content_sha256,
-        request_notes: `[${event.channelCode.toUpperCase()}] ${consultation.conversationSummaryVi}`,
-      });
+      const { data: existingApproval } = await admin
+        .from("approvals")
+        .select("id")
+        .eq("draft_revision_id", revRow.id)
+        .maybeSingle();
+
+      if (!existingApproval) {
+        const { error: apprErr } = await admin.from("approvals").insert({
+          entity_type: "ai_draft",
+          entity_id: revRow.id,
+          candidate_id: candidateId,
+          approval_type: "outbound_reply",
+          status: "pending",
+          draft_revision_id: revRow.id,
+          content_sha256: revRow.content_sha256,
+          request_notes: `[${event.channelCode.toUpperCase()}] ${consultation.conversationSummaryVi}`,
+        });
+        if (apprErr) {
+          throw new Error("Failed to create pending approval for AI draft.");
+        }
+      }
     }
 
     await admin
       .from("channel_webhook_events")
       .update({ processing_status: "processed", processed_at: new Date().toISOString() })
-      .eq("id", evtRow.id);
+      .eq("id", evtRowId);
 
     return {
       status: "processed" as const,
       conversationId,
       candidateId,
-      messageId: msgRow.id as string,
+      messageId: msgId as string,
       detectedLanguage: detectedLang,
       autonomousSendAllowed: false as const,
     };
@@ -307,9 +389,9 @@ export async function ingestVerifiedWebhookMessage(params: {
       .from("channel_webhook_events")
       .update({
         processing_status: "failed",
-        error_message: err instanceof Error ? err.message : "unknown_error",
+        error_message: err instanceof Error ? err.message.slice(0, 500) : "unknown_error",
       })
-      .eq("id", evtRow.id);
+      .eq("id", evtRowId);
     throw err;
   }
 }

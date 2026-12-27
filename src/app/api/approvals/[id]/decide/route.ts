@@ -22,6 +22,16 @@ export async function POST(
   try {
     const ctx = await requireAuth();
     const { id } = await context.params;
+    const idCheck = z.string().uuid("ID phê duyệt không hợp lệ.").safeParse(id);
+    if (!idCheck.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: { code: "INVALID_ID", message: "ID phê duyệt không hợp lệ." },
+        },
+        { status: 400 }
+      );
+    }
     const body = await request.json().catch(() => null);
     const parsed = decideSchema.safeParse(body);
 
@@ -40,7 +50,7 @@ export async function POST(
     }
 
     const updated = await decideApproval(ctx, {
-      approvalId: id,
+      approvalId: idCheck.data,
       decision: parsed.data.decision,
       expectedContentSha256: parsed.data.expectedContentSha256,
       decisionNotes: parsed.data.decisionNotes,

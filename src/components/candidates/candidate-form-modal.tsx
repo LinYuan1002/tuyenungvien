@@ -95,16 +95,31 @@ export function CandidateFormModal({
       stage,
     };
 
-    if (candidateCode.trim()) payload.candidate_code = candidateCode.trim();
-    if (fullNameKana.trim()) payload.full_name_kana = fullNameKana.trim();
-    if (email.trim()) payload.email = email.trim();
-    if (phone.trim()) payload.phone = phone.trim();
-    if (dateOfBirth.trim()) payload.date_of_birth = dateOfBirth.trim();
-    if (gender) payload.gender = gender;
-    if (prefecture.trim()) payload.current_prefecture = prefecture.trim();
-    if (visaType.trim()) payload.visa_type = visaType.trim();
-    if (visaExpiresAt.trim()) payload.visa_expires_at = visaExpiresAt.trim();
-    if (notes.trim()) payload.notes = notes.trim();
+    if (mode === "edit") {
+      // PATCH must explicitly send null for cleared optional fields so edits
+      // can remove data (omitted keys would silently keep the old value).
+      payload.full_name_kana = fullNameKana.trim() || null;
+      payload.email = email.trim() || null;
+      payload.phone = phone.trim() || null;
+      payload.date_of_birth = dateOfBirth.trim() || null;
+      payload.gender = gender || null;
+      payload.current_prefecture = prefecture.trim() || null;
+      payload.visa_type = visaType.trim() || null;
+      payload.visa_expires_at = visaExpiresAt.trim() || null;
+      payload.notes = notes.trim() || null;
+      if (candidateCode.trim()) payload.candidate_code = candidateCode.trim();
+    } else {
+      if (candidateCode.trim()) payload.candidate_code = candidateCode.trim();
+      if (fullNameKana.trim()) payload.full_name_kana = fullNameKana.trim();
+      if (email.trim()) payload.email = email.trim();
+      if (phone.trim()) payload.phone = phone.trim();
+      if (dateOfBirth.trim()) payload.date_of_birth = dateOfBirth.trim();
+      if (gender) payload.gender = gender;
+      if (prefecture.trim()) payload.current_prefecture = prefecture.trim();
+      if (visaType.trim()) payload.visa_type = visaType.trim();
+      if (visaExpiresAt.trim()) payload.visa_expires_at = visaExpiresAt.trim();
+      if (notes.trim()) payload.notes = notes.trim();
+    }
 
     try {
       const url =

@@ -38,6 +38,8 @@ export const PIPELINE_STAGES = [
   { key: "naitei", labelVi: "Trúng tuyển (Naitei)", labelJa: "内定" },
   { key: "coe_visa", labelVi: "Hồ sơ COE / Visa", labelJa: "在留資格手続" },
   { key: "onboarded", labelVi: "Nhập cảnh & Hỗ trợ", labelJa: "入社・支援開始" },
+  { key: "rejected", labelVi: "Từ chối / Không đạt", labelJa: "不採用" },
+  { key: "withdrawn", labelVi: "Rút hồ sơ", labelJa: "辞退" },
 ] as const;
 
 export type PipelineStageKey = (typeof PIPELINE_STAGES)[number]["key"];

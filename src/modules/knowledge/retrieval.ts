@@ -45,6 +45,21 @@ function scoreTextMatch(text: string, tokens: string[]): number {
   return score;
 }
 
+function isSchemaNotReadyError(error: { code?: string | null; message?: string | null }): boolean {
+  const code = error.code ?? "";
+  const msg = (error.message ?? "").toLowerCase();
+  return (
+    code === "42P01" ||
+    code === "PGRST205" ||
+    msg.includes("could not find the table")
+  );
+}
+
+/** Current calendar date (YYYY-MM-DD) in Japan Standard Time (UTC+9, no DST). */
+function todayInJapan(): string {
+  return new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 /**
  * Approved-Only Knowledge Retrieval Service.
  * - Strictly queries public.knowledge_documents WHERE status = 'approved' (also enforced by RLS).
@@ -60,14 +75,20 @@ export async function retrieveApprovedKnowledge(
 }> {
   const limit = Math.min(Math.max(options.limit ?? 5, 1), 10);
   const tokens = tokenizeQuery(options.query);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayInJapan();
 
   // 1. Query approved knowledge documents (RLS-scoped + explicit status='approved' filter)
   const { data: docs, error: docError } = await supabase
     .from("knowledge_documents")
     .select("id, doc_code, title, category, tokutei_sector, language_code, effective_from, effective_until")
     .eq("status", "approved")
-    .limit(100);
+    .order("doc_code", { ascending: true })
+    .limit(500);
+
+  if (docError && !isSchemaNotReadyError(docError)) {
+    // Never silently degrade to the builtin KB on real DB errors (RLS/network/etc.).
+    throw new Error("Không thể truy vấn Knowledge Base đã phê duyệt.");
+  }
 
   if (!docError && docs && docs.length > 0) {
     const activeDocs = docs.filter((d) => {
@@ -87,7 +108,12 @@ export async function retrieveApprovedKnowledge(
         .from("knowledge_chunks")
         .select("id, document_id, chunk_index, content")
         .in("document_id", docIds)
-        .limit(200);
+        .order("chunk_index", { ascending: true })
+        .limit(1000);
+
+      if (chunkError && !isSchemaNotReadyError(chunkError)) {
+        throw new Error("Không thể truy vấn các đoạn Knowledge Base đã phê duyệt.");
+      }
 
       if (!chunkError && chunkRows && chunkRows.length > 0) {
         const scored: RetrievedKnowledgeChunk[] = [];

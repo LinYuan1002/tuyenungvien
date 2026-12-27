@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   parseZaloOAWebhookEvent,
+  verifyZaloOASignature,
   ZaloOAAdapter,
 } from "@/modules/omnichannel/adapters/zalo-oa";
+import { resolveSocialCredentials } from "@/modules/omnichannel/channel-credentials";
 import { ingestVerifiedWebhookMessage } from "@/modules/omnichannel/inbound-ingest";
 
 export const runtime = "nodejs";
@@ -17,7 +19,35 @@ const zaloAdapter = new ZaloOAAdapter();
 export async function POST(request: NextRequest) {
   const rawBody = await request.text();
   const signature = request.headers.get("x-zevent-signature");
-  const valid = zaloAdapter.verifyWebhookSignature(rawBody, signature);
+  let valid = zaloAdapter.verifyWebhookSignature(rawBody, signature);
+
+  // Fallback: app secret saved (encrypted) via Settings when env is not configured.
+  if (!valid) {
+    try {
+      const zaloCreds = await resolveSocialCredentials("zalo_oa");
+      const appId = process.env.ZALO_OA_APP_ID?.trim();
+      if (zaloCreds?.appSecret && appId) {
+        let timestamp: string | null = null;
+        try {
+          const parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
+          if (parsedBody.timestamp !== undefined) {
+            timestamp = String(parsedBody.timestamp);
+          }
+        } catch {
+          timestamp = null;
+        }
+        valid = verifyZaloOASignature({
+          rawBody,
+          signatureHeader: signature,
+          appId,
+          oaSecretKey: zaloCreds.appSecret,
+          timestamp,
+        });
+      }
+    } catch {
+      valid = false;
+    }
+  }
 
   if (!valid) {
     return NextResponse.json(

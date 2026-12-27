@@ -83,8 +83,10 @@ export class ZaloOAAdapter implements ChannelAdapter {
     return verifyZaloOASignature({
       rawBody,
       signatureHeader,
-      appId: process.env.ZALO_OA_APP_ID,
-      oaSecretKey: process.env.ZALO_OA_SECRET_KEY,
+      appId: process.env.ZALO_OA_APP_ID?.trim(),
+      oaSecretKey:
+        process.env.ZALO_OA_SECRET_KEY?.trim() ||
+        process.env.ZALO_OA_APP_SECRET?.trim(),
       timestamp,
     });
   }
@@ -92,7 +94,9 @@ export class ZaloOAAdapter implements ChannelAdapter {
   async sendApprovedMessage(
     payload: VerifiedOutboundPayload
   ): Promise<AdapterDeliveryResult> {
-    const token = process.env.ZALO_OA_ACCESS_TOKEN?.trim();
+    const token =
+      payload.resolvedCredentials?.accessToken?.trim() ||
+      process.env.ZALO_OA_ACCESS_TOKEN?.trim();
     const userId = payload.externalThreadId?.trim();
 
     if (!token) {
@@ -125,6 +129,7 @@ export class ZaloOAAdapter implements ChannelAdapter {
         recipient: { user_id: userId },
         message: { text: payload.content },
       }),
+      signal: AbortSignal.timeout(10_000),
     });
 
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;

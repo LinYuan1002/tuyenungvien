@@ -30,6 +30,12 @@ export interface VerifiedOutboundPayload {
   content: string;
   targetLanguage: string;
   idempotencyKey: string;
+  /** Server-resolved DB/env credentials passed by MessageDeliveryService (never client-supplied). */
+  resolvedCredentials?: {
+    accessToken: string;
+    externalAccountId?: string;
+    source?: "database" | "env";
+  } | null;
 }
 
 export interface AdapterDeliveryResult {

@@ -1,10 +1,10 @@
 import "server-only";
-import { randomUUID } from "node:crypto";
 import type { AuthenticatedContext } from "@/lib/auth/session";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { DraftKind } from "@/modules/ai/canonical-hash";
 import type { RiskLevel } from "@/modules/ai/risk-guard";
 import { verifyApprovalForDelivery } from "@/modules/approvals/rules";
+import { resolveSocialCredentials } from "@/modules/omnichannel/channel-credentials";
 import { getChannelAdapter } from "@/modules/omnichannel/registry";
 
 export class DeliveryServiceError extends Error {
@@ -38,8 +38,6 @@ export async function deliverApprovedMessage(
   ctx: AuthenticatedContext,
   input: DeliverApprovedInput
 ) {
-  const idempotencyKey = input.idempotencyKey?.trim() || `deliv_${input.approvalId}_${randomUUID()}`;
-
   // 1. Load approval under caller's RLS scope
   const { data: approval, error: apprErr } = await ctx.supabase
     .from("approvals")
@@ -162,6 +160,11 @@ export async function deliverApprovedMessage(
     );
   }
 
+  // Deterministic default key: calling deliver twice for the same approval/revision
+  // must NEVER send the outbound message twice.
+  const idempotencyKey =
+    input.idempotencyKey?.trim() || `deliv_${approval.id}_${revision.id}`;
+
   // 5. Server-only execution through PostgreSQL Delivery Gate triggers
   const admin = createSupabaseAdminClient();
   if (!admin) {
@@ -170,6 +173,27 @@ export async function deliverApprovedMessage(
       "Thiếu cấu hình server-only service_role cho Message Delivery Service.",
       500
     );
+  }
+
+  // 5.0 Idempotency guard: replay the existing delivery result if this key was already used.
+  const { data: existingLog } = await admin
+    .from("message_delivery_logs")
+    .select(
+      "id, message_id, channel_code, status, provider_message_id, verified_content_sha256"
+    )
+    .eq("idempotency_key", idempotencyKey)
+    .maybeSingle();
+
+  if (existingLog) {
+    return {
+      messageId: existingLog.message_id as string,
+      deliveryLogId: existingLog.id as string,
+      channelCode: existingLog.channel_code as string,
+      deliveryStatus: existingLog.status as string,
+      providerMessageId:
+        (existingLog.provider_message_id as string | null) ?? null,
+      verifiedContentSha256: existingLog.verified_content_sha256 as string,
+    };
   }
 
   // 5a. Insert outbound message as 'queued' bound to approved_revision_id
@@ -198,7 +222,7 @@ export async function deliverApprovedMessage(
   if (msgErr || !outMsg) {
     throw new DeliveryServiceError(
       "OUTBOUND_MESSAGE_BLOCKED",
-      msgErr?.message || "DB từ chối khởi tạo tin nhắn outbound chưa hợp lệ.",
+      "DB từ chối khởi tạo tin nhắn outbound chưa hợp lệ.",
       409
     );
   }
@@ -220,14 +244,62 @@ export async function deliverApprovedMessage(
     .single();
 
   if (logErr || !logRow) {
+    // Concurrent duplicate call won the race on the UNIQUE idempotency_key ->
+    // roll back the orphan queued message and return the existing delivery result.
+    if (logErr?.code === "23505") {
+      await admin.from("messages").delete().eq("id", outMsg.id);
+      const { data: racedLog } = await admin
+        .from("message_delivery_logs")
+        .select(
+          "id, message_id, channel_code, status, provider_message_id, verified_content_sha256"
+        )
+        .eq("idempotency_key", idempotencyKey)
+        .maybeSingle();
+      if (racedLog) {
+        return {
+          messageId: racedLog.message_id as string,
+          deliveryLogId: racedLog.id as string,
+          channelCode: racedLog.channel_code as string,
+          deliveryStatus: racedLog.status as string,
+          providerMessageId:
+            (racedLog.provider_message_id as string | null) ?? null,
+          verifiedContentSha256: racedLog.verified_content_sha256 as string,
+        };
+      }
+    }
+    // Best-effort cleanup so no orphan 'queued' message remains if the DB gate rejected.
+    await admin.from("messages").delete().eq("id", outMsg.id);
     throw new DeliveryServiceError(
       "DB_DELIVERY_GATE_BLOCKED",
-      logErr?.message || "Cổng bảo vệ DB từ chối gửi tin nhắn (approval không hợp lệ hoặc đã bị vô hiệu hóa).",
+      "Cổng bảo vệ DB từ chối gửi tin nhắn (approval không hợp lệ hoặc đã bị vô hiệu hóa).",
       409
     );
   }
 
   // 5c. Dispatch through Official ChannelAdapter
+  // Resolve DB-stored (encrypted) account credentials first so Settings-connected accounts work,
+  // then fall back to server env vars inside the adapter.
+  let resolvedCredentials: {
+    accessToken: string;
+    externalAccountId?: string;
+    source?: "database" | "env";
+  } | null = null;
+  if (
+    adapter.code === "whatsapp" ||
+    adapter.code === "messenger" ||
+    adapter.code === "instagram" ||
+    adapter.code === "zalo_oa"
+  ) {
+    const creds = await resolveSocialCredentials(adapter.code);
+    if (creds) {
+      resolvedCredentials = {
+        accessToken: creds.accessToken,
+        externalAccountId: creds.externalAccountId,
+        source: creds.source,
+      };
+    }
+  }
+
   const dispatch = await adapter.sendApprovedMessage({
     conversationId: conv.id as string,
     candidateId: conv.candidate_id as string,
@@ -240,6 +312,7 @@ export async function deliverApprovedMessage(
     content: revision.draft_content as string,
     targetLanguage: revision.target_language as string,
     idempotencyKey,
+    resolvedCredentials,
   });
 
   // 5d. Update delivery log & message delivery status (monotonic state machine: queued -> sent -> delivered / failed)

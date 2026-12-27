@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { AuthError, authErrorToResponse, requireRole } from "@/lib/auth/session";
 import { GeminiServiceError } from "@/lib/ai/gemini";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { startMarketingVideo } from "@/modules/marketing/service";
 
 export const runtime = "nodejs";
@@ -25,6 +26,23 @@ export async function POST(request: NextRequest) {
       "RECRUITER",
       "CONSULTANT",
     ]);
+
+    const rate = checkRateLimit(`${ctx.user.id}:marketing:video`, 5, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
 
     const body = await request.json().catch(() => null);
     const parsed = videoRequestSchema.safeParse(body);

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { AuthError, authErrorToResponse, requireRole } from "@/lib/auth/session";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { dispatchMarketingPublish } from "@/modules/marketing/service";
 
 export const runtime = "nodejs";
@@ -18,24 +19,77 @@ const publishRequestSchema = z.object({
     .min(1, "Vui lòng chọn ít nhất 1 kênh đăng bài."),
   headline: z.string().trim().min(2, "Tiêu đề bài đăng không được trống.").max(300),
   caption: z.string().trim().min(10, "Nội dung bài đăng quá ngắn.").max(5000),
-  hashtags: z.array(z.string().trim().max(80)).max(20).default([]),
+  hashtags: z
+    .array(z.string().trim().max(80))
+    .max(20)
+    .default([])
+    .transform((items) => {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const raw of items) {
+        const token = raw.replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "");
+        if (!token) continue;
+        const tag = `#${token}`.slice(0, 60);
+        const key = tag.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(tag);
+        if (out.length >= 10) break;
+      }
+      return out;
+    }),
   language: z.enum(["id", "vi", "ja"]).default("id"),
   jobOrderId: z.string().uuid().optional().nullable(),
   jobOrderCode: z.string().trim().max(50).optional().nullable(),
-  imageDataUrl: z.string().max(8_000_000).optional().nullable(),
+  imageDataUrl: z
+    .string()
+    .max(8_000_000)
+    .optional()
+    .nullable()
+    .refine(
+      (v) =>
+        !v ||
+        /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(v),
+      "imageDataUrl phải là data URL ảnh PNG/JPEG/WebP base64 hợp lệ."
+    ),
   imagePublicUrl: z
     .string()
     .trim()
-    .url("URL ảnh công khai phải là đường dẫn HTTPS hợp lệ.")
+    .max(2048)
     .optional()
     .nullable()
-    .or(z.literal("")),
+    .or(z.literal(""))
+    .refine((v) => {
+      if (!v) return true;
+      try {
+        const url = new URL(v);
+        return url.protocol === "https:" && !url.username && !url.password;
+      } catch {
+        return false;
+      }
+    }, "URL ảnh công khai phải là đường dẫn HTTPS hợp lệ."),
   videoInteractionId: z.string().trim().max(200).optional().nullable(),
 });
 
 export async function POST(request: NextRequest) {
   try {
     const ctx = await requireRole(["SUPER_ADMIN", "ADMIN"]);
+    const rate = checkRateLimit(`${ctx.user.id}:marketing:publish`, 10, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "RATE_LIMITED",
+            message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây.",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
 
     const body = await request.json().catch(() => null);
     const parsed = publishRequestSchema.safeParse(body);
@@ -91,22 +145,25 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    return NextResponse.json({
-      ok: anySucceeded,
-      data: {
-        anySucceeded,
-        results,
+    return NextResponse.json(
+      {
+        ok: anySucceeded,
+        data: {
+          anySucceeded,
+          results,
+        },
+        ...(anySucceeded
+          ? {}
+          : {
+              error: {
+                code: "SOCIAL_PUBLISH_INCOMPLETE",
+                message:
+                  "Chưa kênh nào đăng thành công. Xem chi tiết từng kênh bên dưới.",
+              },
+            }),
       },
-      ...(anySucceeded
-        ? {}
-        : {
-            error: {
-              code: "SOCIAL_PUBLISH_INCOMPLETE",
-              message:
-                "Chưa kênh nào đăng thành công. Xem chi tiết từng kênh bên dưới.",
-            },
-          }),
-    });
+      { status: anySucceeded ? 200 : 502 }
+    );
   } catch (error) {
     if (error instanceof AuthError) return authErrorToResponse(error);
     return NextResponse.json(

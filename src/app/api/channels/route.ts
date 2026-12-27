@@ -103,7 +103,7 @@ export async function PATCH(request: NextRequest) {
 
     if (error || !data) {
       return NextResponse.json(
-        { ok: false, error: { code: "CHANNEL_UPDATE_FAILED", message: error?.message || "Không thể cập nhật trạng thái kênh." } },
+        { ok: false, error: { code: "CHANNEL_UPDATE_FAILED", message: "Không thể cập nhật trạng thái kênh." } },
         { status: 500 }
       );
     }

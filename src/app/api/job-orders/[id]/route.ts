@@ -9,6 +9,52 @@ const JOB_ORDER_STATUSES = ["draft", "open", "paused", "filled", "closed"] as co
 const GENDER_OPTIONS = ["any", "male", "female"] as const;
 const uuidSchema = z.string().uuid("ID đơn tuyển dụng không hợp lệ.");
 
+function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [yearStr, monthStr, dayStr] = value.split("-");
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+const headcountSchema = z
+  .union([
+    z.number(),
+    z.string().trim().regex(/^\d+$/, "Số lượng tuyển phải là số nguyên."),
+  ])
+  .transform((v) => (typeof v === "string" ? Number(v) : v))
+  .pipe(
+    z
+      .number()
+      .int("Số lượng tuyển phải là số nguyên.")
+      .min(1, "Số lượng tuyển phải lớn hơn 0.")
+      .max(9999)
+  )
+  .optional();
+
+const salarySchema = z
+  .union([
+    z.number().int().positive("Lương cơ bản phải lớn hơn 0."),
+    z
+      .string()
+      .trim()
+      .regex(/^\d+$/, "Lương cơ bản phải là số nguyên dương.")
+      .transform(Number)
+      .pipe(z.number().int().positive("Lương cơ bản phải lớn hơn 0.")),
+    z.literal(""),
+    z.null(),
+  ])
+  .transform((v) =>
+    typeof v === "number" && Number.isFinite(v) ? v : null
+  )
+  .optional();
+
 const SECTOR_NAME_MAP = new Map(
   TOKUTEI_SECTORS.map((s) => [s.code, s.nameVi])
 );
@@ -45,11 +91,8 @@ const updateJobOrderSchema = z.object({
   required_jlpt: z.enum(JLPT_LEVELS).optional(),
   accept_jft_basic: z.boolean().optional(),
   preferred_gender: z.enum(GENDER_OPTIONS).optional(),
-  headcount: z.coerce.number().int().min(1).max(9999).optional(),
-  base_salary_jpy: z
-    .union([z.coerce.number().int().positive("Lương cơ bản phải lớn hơn 0."), z.literal(""), z.null()])
-    .transform((v) => (typeof v === "number" && Number.isFinite(v) ? v : null))
-    .optional(),
+  headcount: headcountSchema,
+  base_salary_jpy: salarySchema,
   housing_support: z.boolean().optional(),
   status: z.enum(JOB_ORDER_STATUSES).optional(),
   deadline_at: z
@@ -57,8 +100,8 @@ const updateJobOrderSchema = z.object({
     .trim()
     .nullable()
     .transform((v) => (v && v.length > 0 ? v : null))
-    .refine((v) => v === null || /^\d{4}-\d{2}-\d{2}$/.test(v), {
-      message: "Hạn nộp phải theo định dạng YYYY-MM-DD.",
+    .refine((v) => v === null || isValidIsoDate(v), {
+      message: "Hạn nộp phải là ngày hợp lệ theo định dạng YYYY-MM-DD.",
     })
     .optional(),
 });
@@ -176,7 +219,7 @@ export async function PATCH(
         );
       }
       return NextResponse.json(
-        { ok: false, error: { code: "JOB_ORDER_UPDATE_FAILED", message: error.message || "Không thể cập nhật đơn tuyển." } },
+        { ok: false, error: { code: "JOB_ORDER_UPDATE_FAILED", message: "Không thể cập nhật đơn tuyển." } },
         { status: 500 }
       );
     }
@@ -206,15 +249,24 @@ export async function DELETE(
       );
     }
 
-    const { error } = await ctx.supabase
+    const { data: deleted, error } = await ctx.supabase
       .from("job_orders")
       .delete()
-      .eq("id", idCheck.data);
+      .eq("id", idCheck.data)
+      .select("id")
+      .maybeSingle();
 
     if (error) {
       return NextResponse.json(
-        { ok: false, error: { code: "JOB_ORDER_DELETE_FAILED", message: error.message || "Không thể xóa đơn tuyển dụng." } },
+        { ok: false, error: { code: "JOB_ORDER_DELETE_FAILED", message: "Không thể xóa đơn tuyển dụng." } },
         { status: 500 }
+      );
+    }
+
+    if (!deleted) {
+      return NextResponse.json(
+        { ok: false, error: { code: "NOT_FOUND", message: "Không tìm thấy đơn tuyển dụng." } },
+        { status: 404 }
       );
     }
 
