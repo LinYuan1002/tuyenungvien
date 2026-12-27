@@ -43,6 +43,27 @@ interface ConnectedAccountItem {
 }
 
 type ConnectableChannelCode = "whatsapp" | "messenger" | "instagram" | "zalo_oa";
+type QuickProvider = "meta" | "zalo_oa";
+
+interface DiscoveredCandidateItem {
+  channelCode: ConnectableChannelCode;
+  accountName: string;
+  externalAccountId: string;
+  accessToken?: string;
+  tokenSource: "input" | "page";
+  detail?: string;
+}
+
+function candidateKey(candidate: DiscoveredCandidateItem): string {
+  return `${candidate.channelCode}:${candidate.externalAccountId}`;
+}
+
+const DISCOVERY_CHANNEL_LABEL: Record<ConnectableChannelCode, string> = {
+  messenger: "Facebook Page / Messenger",
+  instagram: "Instagram Business",
+  whatsapp: "WhatsApp Business",
+  zalo_oa: "Zalo OA",
+};
 
 const CHANNEL_FORM_META: Record<
   ConnectableChannelCode,
@@ -131,6 +152,20 @@ export function ChannelConnectionsPanel({ appUrl }: { appUrl: string }) {
   const [savingAccount, setSavingAccount] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
 
+  // Quick connect: paste ONE access token → auto-detect accounts → save
+  const [quickProvider, setQuickProvider] = useState<QuickProvider>("meta");
+  const [quickToken, setQuickToken] = useState("");
+  const [quickAppSecret, setQuickAppSecret] = useState("");
+  const [quickVerifyToken, setQuickVerifyToken] = useState("");
+  const [showQuickAdvanced, setShowQuickAdvanced] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [discovered, setDiscovered] = useState<DiscoveredCandidateItem[]>([]);
+  const [selectedCandidates, setSelectedCandidates] = useState<
+    Record<string, boolean>
+  >({});
+  const [quickWarnings, setQuickWarnings] = useState<string[]>([]);
+  const [savingQuick, setSavingQuick] = useState(false);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -172,6 +207,157 @@ export function ChannelConnectionsPanel({ appUrl }: { appUrl: string }) {
     setAppSecret("");
     setVerifyToken("");
     setNotice(null);
+  }
+
+  function resetQuickDiscovery(keepToken = false) {
+    setDiscovered([]);
+    setSelectedCandidates({});
+    setQuickWarnings([]);
+    if (!keepToken) {
+      setQuickToken("");
+      setQuickAppSecret("");
+      setQuickVerifyToken("");
+    }
+  }
+
+  function generateVerifyToken() {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    const token = `recos_${Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("")}`;
+    setQuickVerifyToken(token);
+  }
+
+  async function handleQuickDiscover() {
+    if (quickToken.trim().length < 10) {
+      setNotice({
+        type: "err",
+        text: "Vui lòng dán Access Token đầy đủ trước khi tự động nhận diện.",
+      });
+      return;
+    }
+    setDiscovering(true);
+    setNotice(null);
+    resetQuickDiscovery(true);
+    try {
+      const res = await fetch("/api/channels/accounts/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          channelCode: quickProvider,
+          accessToken: quickToken.trim(),
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        data?: {
+          candidates?: DiscoveredCandidateItem[];
+          warnings?: string[];
+        };
+        error?: { message?: string };
+      };
+      if (!res.ok || !json.ok) {
+        setNotice({
+          type: "err",
+          text:
+            json.error?.message ??
+            "Không thể tự động nhận diện tài khoản từ Access Token.",
+        });
+        return;
+      }
+      const list = json.data?.candidates ?? [];
+      setDiscovered(list);
+      setQuickWarnings(json.data?.warnings ?? []);
+      const initial: Record<string, boolean> = {};
+      for (const candidate of list) {
+        initial[candidateKey(candidate)] = true;
+      }
+      setSelectedCandidates(initial);
+      if (list.length > 0) {
+        setNotice({
+          type: "ok",
+          text: `Đã nhận diện ${list.length} tài khoản. Kiểm tra và bấm Lưu để kết nối.`,
+        });
+      }
+    } catch {
+      setNotice({
+        type: "err",
+        text: "Lỗi kết nối khi tự động nhận diện tài khoản.",
+      });
+    } finally {
+      setDiscovering(false);
+    }
+  }
+
+  async function handleQuickSave() {
+    const chosen = discovered.filter(
+      (candidate) => selectedCandidates[candidateKey(candidate)]
+    );
+    if (chosen.length === 0) {
+      setNotice({
+        type: "err",
+        text: "Hãy chọn ít nhất một tài khoản để kết nối.",
+      });
+      return;
+    }
+    setSavingQuick(true);
+    setNotice(null);
+    let okCount = 0;
+    const failures: string[] = [];
+    try {
+      for (const candidate of chosen) {
+        try {
+          const res = await fetch("/api/channels/accounts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              channelCode: candidate.channelCode,
+              accountName: candidate.accountName,
+              externalAccountId: candidate.externalAccountId,
+              accessToken: candidate.accessToken ?? quickToken.trim(),
+              appSecret:
+                quickProvider === "meta"
+                  ? quickAppSecret.trim() || null
+                  : null,
+              verifyToken:
+                quickProvider === "meta"
+                  ? quickVerifyToken.trim() || null
+                  : null,
+            }),
+          });
+          const json = (await res.json().catch(() => ({}))) as {
+            ok?: boolean;
+            error?: { message?: string };
+          };
+          if (res.ok && json.ok) {
+            okCount += 1;
+          } else {
+            failures.push(
+              `${candidate.accountName}: ${json.error?.message ?? "Không thể lưu kết nối"}`
+            );
+          }
+        } catch {
+          failures.push(`${candidate.accountName}: Lỗi kết nối mạng`);
+        }
+      }
+
+      if (failures.length === 0) {
+        setNotice({
+          type: "ok",
+          text: `Đã mã hóa (AES-256-GCM), kết nối ${okCount} tài khoản và tự động bật kênh!`,
+        });
+        resetQuickDiscovery();
+      } else {
+        setNotice({
+          type: okCount > 0 ? "ok" : "err",
+          text: `Đã kết nối ${okCount}/${chosen.length} tài khoản. Lỗi: ${failures.join("; ")}`,
+        });
+      }
+      await loadAll();
+    } finally {
+      setSavingQuick(false);
+    }
   }
 
   async function toggleChannel(code: string, nextEnabled: boolean) {
@@ -378,6 +564,217 @@ export function ChannelConnectionsPanel({ appUrl }: { appUrl: string }) {
         </div>
       )}
 
+      {/* Quick Connect: only paste an Access Token, auto-detect accounts */}
+      {canManage && (
+        <div className="border-b border-teal-100 bg-teal-50/30 px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-bold text-teal-950">
+                <Sparkles className="h-3.5 w-3.5 text-teal-600" />
+                Kết nối nhanh 1 bước
+              </p>
+              <p className="mt-0.5 text-[11px] text-teal-800/80">
+                Chỉ cần dán <strong>Access Token</strong> — hệ thống tự nhận diện
+                Fanpage / Instagram / WhatsApp / Zalo OA, không phải nhập ID thủ
+                công.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-[190px_1fr_auto]">
+            <select
+              value={quickProvider}
+              onChange={(e) => {
+                setQuickProvider(e.target.value as QuickProvider);
+                resetQuickDiscovery();
+              }}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
+            >
+              <option value="meta">Meta (FB + IG + WhatsApp)</option>
+              <option value="zalo_oa">Zalo Official Account</option>
+            </select>
+            <input
+              type="password"
+              autoComplete="off"
+              value={quickToken}
+              onChange={(e) => setQuickToken(e.target.value)}
+              placeholder={
+                quickProvider === "meta"
+                  ? "Dán Page / User / System User Access Token (EAA...)"
+                  : "Dán Zalo OA Access Token..."
+              }
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+            />
+            <button
+              type="button"
+              disabled={discovering || savingQuick}
+              onClick={() => void handleQuickDiscover()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-600 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+            >
+              {discovering ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              {discovering ? "Đang nhận diện..." : "Tự động nhận diện"}
+            </button>
+          </div>
+
+          {quickProvider === "meta" && (
+            <div className="mt-2">
+              <button
+                type="button"
+                onClick={() => setShowQuickAdvanced((v) => !v)}
+                className="text-[11px] font-medium text-teal-700 hover:underline"
+              >
+                {showQuickAdvanced
+                  ? "Ẩn tùy chọn xác thực Webhook"
+                  : "Tùy chọn: App Secret & Verify Token cho Webhook (không bắt buộc)"}
+              </button>
+              {showQuickAdvanced && (
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                      Meta App Secret
+                    </label>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={quickAppSecret}
+                      onChange={(e) => setQuickAppSecret(e.target.value)}
+                      placeholder="Dán App Secret để xác thực chữ ký webhook"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                      Webhook Verify Token
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={quickVerifyToken}
+                        onChange={(e) => setQuickVerifyToken(e.target.value)}
+                        placeholder="VD: recos_verify_..."
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={generateVerifyToken}
+                        className="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Tạo mã
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {quickWarnings.length > 0 && (
+            <div className="mt-2 space-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+              {quickWarnings.map((warning, idx) => (
+                <p key={idx}>{warning}</p>
+              ))}
+            </div>
+          )}
+
+          {discovered.length > 0 && (
+            <div className="mt-3 space-y-2 rounded-xl border border-teal-200 bg-white p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-slate-700">
+                  Tài khoản nhận diện được ({discovered.length}) — bỏ chọn tài
+                  khoản không muốn kết nối
+                </p>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const all: Record<string, boolean> = {};
+                      for (const c of discovered) all[candidateKey(c)] = true;
+                      setSelectedCandidates(all);
+                    }}
+                    className="text-teal-700 hover:underline"
+                  >
+                    Chọn tất cả
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCandidates({})}
+                    className="text-slate-500 hover:underline"
+                  >
+                    Bỏ chọn
+                  </button>
+                </div>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {discovered.map((candidate) => {
+                  const key = candidateKey(candidate);
+                  const alreadyConnected = accounts.some(
+                    (a) =>
+                      a.channelCode === candidate.channelCode &&
+                      a.externalAccountId === candidate.externalAccountId
+                  );
+                  return (
+                    <label
+                      key={key}
+                      className="flex cursor-pointer items-center gap-2.5 py-2 text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedCandidates[key])}
+                        onChange={(e) =>
+                          setSelectedCandidates((prev) => ({
+                            ...prev,
+                            [key]: e.target.checked,
+                          }))
+                        }
+                        className="h-3.5 w-3.5 accent-teal-600"
+                      />
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                        {DISCOVERY_CHANNEL_LABEL[candidate.channelCode]}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-semibold text-slate-900">
+                          {candidate.accountName}
+                        </span>
+                        <span className="block truncate font-mono text-[11px] text-slate-500">
+                          ID: {candidate.externalAccountId}
+                          {candidate.detail ? ` · ${candidate.detail}` : ""}
+                        </span>
+                      </span>
+                      {alreadyConnected && (
+                        <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                          Đã kết nối · lưu để cập nhật token
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  disabled={savingQuick || discovering}
+                  onClick={() => void handleQuickSave()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+                >
+                  {savingQuick ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  {savingQuick
+                    ? "Đang mã hóa & lưu..."
+                    : `Lưu & bật kênh (${discovered.filter((c) => selectedCandidates[candidateKey(c)]).length})`}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Connect New Social Account Form */}
       {connectingChannel && formMeta && (
         <form
@@ -387,7 +784,7 @@ export function ChannelConnectionsPanel({ appUrl }: { appUrl: string }) {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-bold text-teal-950">
-                Kết nối tài khoản {connectingChannel.toUpperCase()}
+                Kết nối thủ công {connectingChannel.toUpperCase()}
               </p>
               <a
                 href={formMeta.docsUrl}
@@ -573,7 +970,7 @@ export function ChannelConnectionsPanel({ appUrl }: { appUrl: string }) {
                       className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      Kết nối tài khoản
+                      Kết nối thủ công
                     </button>
                   )}
 

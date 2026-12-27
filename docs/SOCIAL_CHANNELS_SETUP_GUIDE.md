@@ -1,6 +1,22 @@
 # Hướng dẫn Kết nối Mạng xã hội Chính thức vào Recruitment OS
 
-> **Nguyên tắc bảo mật:** Chỉ dùng **Official API** (không dùng tài khoản cá nhân / tool tự động hóa dễ bị khóa nick). Toàn bộ token chỉ lưu trong **Environment Variables** của Vercel / `.env.local` (tuyệt đối không lưu raw token vào database hay đẩy lên GitHub). Mọi tin nhắn ứng viên gửi tới đều tự động dịch sang **Tiếng Việt** trong `/inbox` và **chỉ gửi đi sau khi nhân sự bấm Duyệt**.
+> **Nguyên tắc bảo mật:** Chỉ dùng **Official API** (không dùng tài khoản cá nhân / tool tự động hóa dễ bị khóa nick). Token được mã hóa AES-256-GCM khi lưu trong `channel_accounts` hoặc đặt trong **Environment Variables** của Vercel / `.env.local` (tuyệt đối không lưu raw token vào database hay đẩy lên GitHub). Mọi tin nhắn ứng viên gửi tới đều tự động dịch sang **Tiếng Việt** trong `/inbox` và **chỉ gửi đi sau khi nhân sự bấm Duyệt**.
+
+---
+
+## 0. Kết nối nhanh 1 bước (khuyên dùng — trong `/settings`)
+
+1. Vào **Settings → Kết nối Mạng xã hội → Kết nối nhanh 1 bước**.
+2. Chọn nhà cung cấp: **Meta (FB + IG + WhatsApp)** hoặc **Zalo Official Account**.
+3. Chỉ cần dán **một Access Token** (Page Access Token / User Token / System User Token của Meta, hoặc OA Access Token của Zalo) rồi bấm **Tự động nhận diện**.
+   - Hệ thống tự gọi Graph API / Zalo Open API để tìm đúng **Fanpage ID + tên**, **Instagram Business ID**, **WhatsApp Phone Number ID**, hoặc **Zalo OA ID** — không phải copy ID thủ công.
+   - Nếu token là User/System User token, hệ thống tự lấy Page Access Token riêng cho từng Fanpage.
+   - Token luôn được gửi trong header `Authorization` (không nằm trên URL/query string).
+4. Bỏ tick tài khoản không muốn kết nối → bấm **Lưu & bật kênh**. Token được mã hóa AES-256-GCM trong `channel_accounts` và kênh tự bật.
+5. (Tùy chọn) Mở **Tùy chọn: App Secret & Verify Token cho Webhook** để dán Meta App Secret và bấm **Tạo mã** cho Verify Token (dùng khi cấu hình webhook Meta).
+6. Nếu token thiếu quyền khiến không tự nhận diện được (đặc biệt WhatsApp), bấm **Kết nối thủ công** trên từng kênh để nhập ID + token như trước.
+
+> **Quyền token gợi ý cho Meta:** `pages_show_list`, `pages_messaging`, `instagram_basic`, `instagram_manage_messages`, `whatsapp_business_messaging`, `business_management` (tùy kênh dùng).
 
 ---
 
