@@ -85,7 +85,7 @@ export function OverviewClient() {
             type="button"
             onClick={() => void loadOverview(true)}
             disabled={refreshing || state.status === "loading"}
-            className="inline-flex items-center gap-2 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-teal-700 disabled:opacity-60"
+            className="btn-primary disabled:opacity-60"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
@@ -108,8 +108,10 @@ export function OverviewClient() {
 
       {state.status === "empty" && (
         <div className="space-y-6">
-          <div className="flex items-center gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs text-teal-800">
-            <CheckCircle2 className="h-4 w-4 text-teal-600" />
+          <div className="flex items-center gap-2.5 rounded-2xl border border-[#cfe4dc] bg-white/80 px-4 py-3 text-xs text-teal-800 shadow-2xs">
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#d4eedf] text-[#145a41]">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            </span>
             <span>
               Đã kết nối Supabase thành công. Hiện chưa có bản ghi nào trong hệ thống.
             </span>
@@ -118,10 +120,7 @@ export function OverviewClient() {
             title="Chưa có dữ liệu tuyển dụng"
             description="Cơ sở dữ liệu Supabase đã sẵn sàng nhưng chưa có ứng viên, đơn tuyển hoặc hồ sơ ứng tuyển. Hãy thêm ứng viên mới hoặc nạp dữ liệu thử nghiệm ở môi trường dev."
             action={
-              <Link
-                href="/candidates"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700"
-              >
+              <Link href="/candidates" className="btn-primary">
                 Đi tới Candidates
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </Link>
@@ -181,15 +180,17 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
   return (
     <div className="space-y-6">
       {/* Success banner */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs text-teal-800">
-        <div className="flex items-center gap-2">
-          <CheckCircle2 className="h-4 w-4 text-teal-600" />
-          <span className="font-medium">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#d9e8e3] bg-white/80 px-4 py-3 text-xs text-[#3d4641] shadow-2xs backdrop-blur-sm">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#d4eedf] text-[#145a41]">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+          </span>
+          <span className="font-semibold text-[#17211e]">
             Đồng bộ dữ liệu thực tế từ Supabase thành công
           </span>
         </div>
-        <span className="text-[11px] text-teal-700">
-          Cập nhật lúc: {new Date(data.fetchedAt).toLocaleTimeString("vi-VN")}
+        <span className="rounded-full bg-[#f5f1e8] px-2.5 py-1 font-mono text-[10px] text-[#6e7269]">
+          {new Date(data.fetchedAt).toLocaleTimeString("vi-VN")}
         </span>
       </div>
 
@@ -201,20 +202,24 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
             <Link
               key={kpi.label}
               href={kpi.href}
-              className="group rounded-xl border border-slate-200 bg-white p-5 shadow-2xs transition-all hover:border-teal-300 hover:shadow-sm"
+              className="group surface-card surface-card-hover relative overflow-hidden p-5"
             >
+              <span
+                aria-hidden
+                className="pointer-events-none absolute -top-10 -right-10 h-24 w-24 rounded-full bg-[#e2ac41]/0 blur-2xl transition-colors duration-500 group-hover:bg-[#e2ac41]/20"
+              />
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-500">
+                <span className="text-[11px] font-semibold tracking-[0.08em] text-slate-500 uppercase">
                   {kpi.label}
                 </span>
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-50 text-teal-600 transition-colors group-hover:bg-teal-600 group-hover:text-white">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#ece6d8] text-[#0b5048] transition-colors group-hover:bg-[#0b5048] group-hover:text-[#fffdf8]">
                   <Icon className="h-4 w-4" />
                 </div>
               </div>
-              <p className="mt-3 text-3xl font-bold tracking-tight text-slate-900">
+              <p className="font-heading mt-3 text-[32px] leading-none font-extrabold tracking-tight text-slate-900">
                 {kpi.value.toLocaleString("vi-VN")}
               </p>
-              <p className="mt-1 text-xs text-slate-500">{kpi.sub}</p>
+              <p className="mt-2 text-xs text-slate-500">{kpi.sub}</p>
             </Link>
           );
         })}
@@ -223,10 +228,10 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
       {/* Charts Row */}
       <section className="grid gap-6 lg:grid-cols-3">
         {/* Pipeline Bar Chart */}
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-2">
+        <div className="surface-card p-5 lg:col-span-2">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">
+              <h2 className="font-heading text-[15px] font-bold text-slate-900">
                 Biểu đồ phễu tuyển dụng Tokutei
               </h2>
               <p className="text-xs text-slate-500">
@@ -255,9 +260,9 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
                   <span className="text-xs font-semibold text-slate-700">
                     {stage.count}
                   </span>
-                  <div className="flex h-32 w-full items-end rounded-lg bg-slate-100 p-1">
+                  <div className="flex h-32 w-full items-end rounded-xl bg-[#f0eadc] p-1">
                     <div
-                      className="w-full rounded-md bg-teal-600 transition-all"
+                      className="w-full rounded-lg bg-gradient-to-t from-[#0b5048] to-[#1f8172] transition-all"
                       style={{ height: `${stage.count === 0 ? 4 : heightPct}%` }}
                       title={`${stage.labelVi}: ${stage.count}`}
                     />
@@ -272,8 +277,8 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
         </div>
 
         {/* Sector Breakdown Chart */}
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
-          <h2 className="text-sm font-semibold text-slate-900">
+        <div className="surface-card p-5">
+          <h2 className="font-heading text-[15px] font-bold text-slate-900">
             Phân bổ theo ngành Tokutei
           </h2>
           <p className="text-xs text-slate-500">
@@ -301,9 +306,9 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
                         {sector.count}
                       </span>
                     </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#f0eadc]">
                       <div
-                        className="h-full rounded-full bg-teal-500"
+                        className="h-full rounded-full bg-gradient-to-r from-[#0b5048] to-[#1f8172]"
                         style={{ width: `${widthPct}%` }}
                       />
                     </div>
@@ -317,10 +322,10 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
 
       {/* Data Table: Recent Candidates + n8n Notifications */}
       <section className="grid gap-6 lg:grid-cols-3">
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs lg:col-span-2">
-          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+        <div className="surface-card overflow-hidden lg:col-span-2">
+          <div className="flex items-center justify-between border-b border-slate-200/70 px-5 py-4">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">
+              <h2 className="font-heading text-[15px] font-bold text-slate-900">
                 Danh sách ứng viên mới nhất
               </h2>
               <p className="text-xs text-slate-500">
@@ -337,7 +342,7 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
 
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-              <thead className="bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
+              <thead className="bg-[#f8f5ef] text-[10px] font-semibold tracking-[0.1em] text-slate-500 uppercase">
                 <tr>
                   <th className="px-5 py-3">Mã hồ sơ</th>
                   <th className="px-5 py-3">Họ và tên</th>
@@ -359,7 +364,7 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
                   </tr>
                 ) : (
                   data.recentCandidates.map((c) => (
-                    <tr key={c.id} className="hover:bg-slate-50/80">
+                    <tr key={c.id} className="transition-colors hover:bg-[#faf7f0]">
                       <td className="px-5 py-3.5 font-mono text-[11px] text-slate-500">
                         {c.candidate_code ?? c.id.slice(0, 8)}
                       </td>
@@ -375,7 +380,7 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
                         {c.tokutei_sector}
                       </td>
                       <td className="px-5 py-3.5">
-                        <span className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                        <span className="rounded-full bg-[#f0eadc] px-2.5 py-0.5 font-medium text-slate-700">
                           {c.jlpt_level}
                         </span>
                       </td>
@@ -394,10 +399,10 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
         </div>
 
         {/* Live Notifications & n8n Execution Alerts */}
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+        <div className="surface-card p-5">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">
+              <h2 className="font-heading text-[15px] font-bold text-slate-900">
                 Thông báo &amp; Nhật ký n8n
               </h2>
               <p className="text-xs text-slate-500">
@@ -420,12 +425,12 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
                 return (
                   <li
                     key={act.id}
-                    className={`rounded-lg border p-3 ${
+                    className={`rounded-xl border p-3 ${
                       isFailure
                         ? "border-rose-200 bg-rose-50/70"
                         : isWarning
                           ? "border-amber-200 bg-amber-50/70"
-                          : "border-slate-100 bg-slate-50/80"
+                          : "border-slate-200/70 bg-[#faf7f0]"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">

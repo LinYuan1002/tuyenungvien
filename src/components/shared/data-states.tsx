@@ -8,19 +8,19 @@ export function LoadingState({ label = "Đang tải dữ liệu thực tế từ
         {Array.from({ length: 4 }).map((_, i) => (
           <div
             key={i}
-            className="rounded-xl border border-slate-200 bg-white p-5"
+            className="surface-card p-5"
           >
-            <div className="h-3 w-24 animate-pulse rounded bg-slate-200" />
-            <div className="mt-3 h-7 w-16 animate-pulse rounded bg-slate-200" />
-            <div className="mt-2 h-3 w-32 animate-pulse rounded bg-slate-100" />
+            <div className="skeleton-shimmer h-3 w-24 rounded" />
+            <div className="skeleton-shimmer mt-4 h-8 w-16 rounded-lg" />
+            <div className="skeleton-shimmer mt-3 h-3 w-32 rounded" />
           </div>
         ))}
       </div>
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white lg:col-span-2" />
-        <div className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white" />
+        <div className="surface-card skeleton-shimmer h-64 lg:col-span-2" />
+        <div className="surface-card skeleton-shimmer h-64" />
       </div>
-      <div className="h-56 animate-pulse rounded-xl border border-slate-200 bg-white" />
+      <div className="surface-card skeleton-shimmer h-56" />
     </div>
   );
 }
@@ -35,15 +35,17 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-teal-50 text-teal-600">
+    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#cfc7b7] bg-white/85 px-6 py-14 text-center shadow-xs">
+      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#12211e] text-[#e2ac41] shadow-sm">
         <Inbox className="h-6 w-6" />
       </div>
-      <h3 className="mt-4 text-sm font-semibold text-slate-900">{title}</h3>
-      <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-500">
+      <h3 className="font-heading mt-5 text-base font-bold text-[#17211e]">
+        {title}
+      </h3>
+      <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-[#6e7269]">
         {description}
       </p>
-      {action ? <div className="mt-5">{action}</div> : null}
+      {action ? <div className="mt-6">{action}</div> : null}
     </div>
   );
 }
@@ -62,10 +64,10 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="rounded-xl border border-rose-200 bg-rose-50/70 p-5 text-rose-950"
+      className="rounded-2xl border border-rose-200 bg-rose-50/80 p-5 text-rose-950 shadow-xs"
     >
-      <div className="flex items-start gap-3">
-        <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-rose-600">
+      <div className="flex items-start gap-3.5">
+        <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-700">
           <AlertTriangle className="h-5 w-5" />
         </div>
         <div className="min-w-0 flex-1">
@@ -100,18 +102,18 @@ export function ErrorState({
 }
 
 const BADGE_STYLES: Record<string, string> = {
-  open: "bg-teal-50 text-teal-700 ring-teal-200",
-  approved: "bg-emerald-50 text-emerald-700 ring-emerald-200",
-  onboarded: "bg-emerald-50 text-emerald-700 ring-emerald-200",
-  naitei: "bg-teal-50 text-teal-700 ring-teal-200",
-  interview: "bg-sky-50 text-sky-700 ring-sky-200",
-  coe_visa: "bg-indigo-50 text-indigo-700 ring-indigo-200",
-  pending: "bg-amber-50 text-amber-700 ring-amber-200",
-  screening: "bg-cyan-50 text-cyan-700 ring-cyan-200",
-  rirekisho: "bg-slate-100 text-slate-700 ring-slate-200",
-  sourcing: "bg-slate-100 text-slate-700 ring-slate-200",
-  rejected: "bg-rose-50 text-rose-700 ring-rose-200",
-  closed: "bg-slate-100 text-slate-500 ring-slate-200",
+  open: "bg-[#eaf5f2] text-[#0b5048] ring-[#a8d7cd]",
+  approved: "bg-[#ecf7f1] text-[#145a41] ring-[#a7dcc1]",
+  onboarded: "bg-[#ecf7f1] text-[#145a41] ring-[#a7dcc1]",
+  naitei: "bg-[#eaf5f2] text-[#0b5048] ring-[#a8d7cd]",
+  interview: "bg-[#eef5f8] text-[#215067] ring-[#b6d7e5]",
+  coe_visa: "bg-[#f0eff7] text-[#3c395e] ring-[#c5c3e2]",
+  pending: "bg-[#fdf8ec] text-[#82560d] ring-[#f3dca6]",
+  screening: "bg-[#eaf5f2] text-[#0e665b] ring-[#a8d7cd]",
+  rirekisho: "bg-[#f0ece3] text-[#3d4641] ring-[#e3dcd0]",
+  sourcing: "bg-[#f0ece3] text-[#3d4641] ring-[#e3dcd0]",
+  rejected: "bg-[#fdf3f1] text-[#842d22] ring-[#f4c8c0]",
+  closed: "bg-[#f0ece3] text-[#6e7269] ring-[#e3dcd0]",
 };
 
 export function StatusBadge({
@@ -126,10 +128,11 @@ export function StatusBadge({
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ring-1 ring-inset",
+        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset",
         style
       )}
     >
+      <span className="h-1.5 w-1.5 rounded-full bg-current opacity-80" />
       {label ?? value}
     </span>
   );
@@ -139,20 +142,30 @@ export function PageHeader({
   title,
   description,
   actions,
+  eyebrow = "Recruitment OS · Tokutei Ginou",
 }: {
   title: string;
   description: string;
   actions?: React.ReactNode;
+  eyebrow?: string;
 }) {
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div>
-        <h1 className="text-xl font-bold tracking-tight text-slate-900">
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="min-w-0">
+        <div className="eyebrow">
+          <span className="h-px w-6 bg-[#c98d1f]" />
+          {eyebrow}
+        </div>
+        <h1 className="font-heading mt-2.5 text-[26px] leading-tight font-extrabold tracking-[-0.03em] text-[#17211e] sm:text-[30px]">
           {title}
         </h1>
-        <p className="mt-0.5 text-sm text-slate-500">{description}</p>
+        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#5f6762]">
+          {description}
+        </p>
       </div>
-      {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
+      {actions ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+      ) : null}
     </div>
   );
 }

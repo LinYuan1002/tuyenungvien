@@ -5,6 +5,7 @@ export type RouteClassification =
   | "protected_page";
 
 const PUBLIC_EXACT_ROUTES = new Set([
+  "/landing",
   "/login",
   "/api/health",
   "/api/auth/logout",
