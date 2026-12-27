@@ -41,7 +41,7 @@ const FEATURES = [
     tag: "Pipeline",
     title: "Phễu Tokutei 8 giai đoạn",
     description:
-      "Sourcing, sàng lọc, phỏng vấn, Naitei, COE đến Visa — mọi hồ sơ ứng viên và điểm phù hợp AI nằm trong một bảng điều khiển thời gian thực.",
+      "Sourcing, sàng lọc, phỏng vấn, Naitei, COE đến Visa — một workspace hợp nhất cho hồ sơ ứng viên và tiến trình ứng tuyển theo từng đơn, kèm điểm phù hợp AI.",
     accent: "teal",
   },
   {

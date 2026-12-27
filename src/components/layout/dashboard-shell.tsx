@@ -7,7 +7,6 @@ import {
   LayoutDashboard,
   Users,
   Briefcase,
-  FileCheck2,
   MessageSquare,
   Bot,
   Megaphone,
@@ -26,10 +25,9 @@ import { cn } from "@/lib/utils/cn";
 
 export const NAV_ITEMS = [
   { href: "/", label: "Overview", badge: "Tổng quan", icon: LayoutDashboard, section: "Vận hành" },
-  { href: "/candidates", label: "Candidates", badge: "Ứng viên", icon: Users, section: "Vận hành" },
+  { href: "/candidates", label: "Candidates", badge: "Ứng viên & Hồ sơ", icon: Users, section: "Vận hành" },
   { href: "/job-orders", label: "Job Orders", badge: "Đơn tuyển", icon: Briefcase, section: "Vận hành" },
   { href: "/marketing", label: "Marketing", badge: "Content & MXH", icon: Megaphone, section: "Tăng trưởng" },
-  { href: "/applications", label: "Applications", badge: "Hồ sơ", icon: FileCheck2, section: "Vận hành" },
   { href: "/inbox", label: "Tư vấn & CSKH", badge: "Messenger AI", icon: MessageSquare, section: "Tăng trưởng" },
   { href: "/ai-agents", label: "AI Agents", badge: "Gemini AI", icon: Bot, section: "Tăng trưởng" },
   { href: "/approvals", label: "Approval Center", badge: "Phê duyệt", icon: ShieldCheck, section: "Kiểm soát" },
@@ -41,10 +39,9 @@ const NAV_SECTIONS = ["Vận hành", "Tăng trưởng", "Kiểm soát"] as const
 
 const PAGE_META: Record<string, { title: string; eyebrow: string }> = {
   "/": { title: "Tổng quan vận hành", eyebrow: "Overview" },
-  "/candidates": { title: "Danh sách ứng viên", eyebrow: "Candidates" },
+  "/candidates": { title: "Ứng viên & Hồ sơ ứng tuyển", eyebrow: "Candidates & Applications" },
   "/job-orders": { title: "Đơn tuyển dụng", eyebrow: "Job Orders" },
   "/marketing": { title: "Phòng Marketing AI", eyebrow: "Marketing Studio" },
-  "/applications": { title: "Hồ sơ ứng tuyển", eyebrow: "Applications" },
   "/inbox": { title: "Tư vấn & CSKH", eyebrow: "Omnichannel Inbox" },
   "/ai-agents": { title: "AI Agents", eyebrow: "Gemini AI" },
   "/approvals": { title: "Approval Center", eyebrow: "Human-in-the-Loop" },

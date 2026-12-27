@@ -33,7 +33,7 @@ const DETAIL_TABS = [
   { id: "japanese", label: "Japanese Language", icon: Languages },
   { id: "experience", label: "Experience", icon: Briefcase },
   { id: "documents", label: "Documents", icon: FileText },
-  { id: "applications", label: "Applications", icon: Briefcase },
+  { id: "applications", label: "Hồ sơ ứng tuyển", icon: Briefcase },
   { id: "conversations", label: "Conversations", icon: MessageSquare },
   { id: "activities", label: "Activities", icon: Activity },
 ] as const;
@@ -496,7 +496,7 @@ export function CandidateDetailClient({
       {activeTab === "applications" && (
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <h2 className="text-sm font-semibold text-slate-900">
-            Đơn tuyển đã ghép (Applications)
+            Hồ sơ ứng tuyển theo đơn tuyển (Applications)
           </h2>
           {initialData.applications.length === 0 ? (
             <div className="mt-4">

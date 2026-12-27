@@ -5,8 +5,13 @@ export const dynamic = "force-dynamic";
 export default async function CandidatesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string }>;
+  searchParams: Promise<{ q?: string; view?: string }>;
 }) {
-  const { q } = await searchParams;
-  return <CandidatesClient initialQuery={q ?? ""} />;
+  const { q, view } = await searchParams;
+  return (
+    <CandidatesClient
+      initialQuery={q ?? ""}
+      initialView={view === "applications" ? "applications" : "candidates"}
+    />
+  );
 }

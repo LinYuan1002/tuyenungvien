@@ -2,16 +2,20 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Eye,
+  FileCheck2,
   Pencil,
   Plus,
   RefreshCw,
   Search,
   ShieldAlert,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
+import { cn } from "@/lib/utils/cn";
 import {
   JLPT_LEVELS,
   PIPELINE_STAGES,
@@ -29,6 +33,9 @@ import {
   CandidateFormModal,
   COUNTRIES,
 } from "@/components/candidates/candidate-form-modal";
+import { ApplicationsPanel } from "@/components/applications/applications-panel";
+
+type CandidatesView = "candidates" | "applications";
 
 type FetchState =
   | { status: "loading" }
@@ -38,9 +45,17 @@ type FetchState =
 
 export function CandidatesClient({
   initialQuery = "",
+  initialView = "candidates",
 }: {
   initialQuery?: string;
+  initialView?: CandidatesView;
 }) {
+  const router = useRouter();
+  const [view, setView] = useState<CandidatesView>(initialView);
+  const [applicationsCount, setApplicationsCount] = useState<number | null>(
+    null
+  );
+  const [appRefreshNonce, setAppRefreshNonce] = useState(0);
   const [q, setQ] = useState(initialQuery);
   const [nationality, setNationality] = useState("");
   const [jlpt, setJlpt] = useState("");
@@ -189,17 +204,46 @@ export function CandidatesClient({
 
   const hasActiveFilters = Boolean(q || nationality || jlpt || sector || stage);
 
+  const handleSwitchView = useCallback(
+    (next: CandidatesView) => {
+      setView(next);
+      const params = new URLSearchParams();
+      if (next === "applications") params.set("view", "applications");
+      if (q.trim()) params.set("q", q.trim());
+      const qs = params.toString();
+      router.replace(qs ? `/candidates?${qs}` : "/candidates", {
+        scroll: false,
+      });
+    },
+    [q, router]
+  );
+
+  const viewTabClass = (active: boolean) =>
+    cn(
+      "inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition-all duration-200 sm:flex-none",
+      active
+        ? "bg-[#12211e] text-[#f8f3e8] shadow-sm"
+        : "text-slate-600 hover:bg-[#f3eee3] hover:text-slate-900"
+    );
+
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Candidates"
-        description="Quản lý ứng viên Kỹ năng đặc định (Tokutei Ginou) — tìm kiếm, lọc đa tiêu chí, thêm/sửa/xóa và theo dõi hồ sơ chi tiết."
+        eyebrow="Candidates & Applications"
+        title="Ứng viên & Hồ sơ"
+        description="Một không gian hợp nhất: hồ sơ ứng viên Tokutei (thông tin, tiếng Nhật, ngành nghề) và hồ sơ ứng tuyển theo đơn tuyển (phỏng vấn, Naitei, COE/Visa)."
         actions={
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void loadCandidates()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              onClick={() => {
+                if (view === "applications") {
+                  setAppRefreshNonce((n) => n + 1);
+                } else {
+                  void loadCandidates();
+                }
+              }}
+              className="btn-secondary"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Làm mới
@@ -210,7 +254,7 @@ export function CandidatesClient({
                 setEditingCandidate(null);
                 setModalMode("create");
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-teal-700"
+              className="btn-primary"
             >
               <Plus className="h-4 w-4" />
               Thêm ứng viên
@@ -218,6 +262,63 @@ export function CandidatesClient({
           </div>
         }
       />
+
+      {/* Unified workspace switcher: candidate master profiles vs per-job applications */}
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div
+          role="group"
+          aria-label="Chế độ xem ứng viên và hồ sơ ứng tuyển"
+          className="inline-flex w-full self-start rounded-2xl border border-[#e1d9cb] bg-white/70 p-1 shadow-2xs sm:w-auto"
+        >
+          <button
+            type="button"
+            onClick={() => handleSwitchView("candidates")}
+            aria-pressed={view === "candidates"}
+            className={viewTabClass(view === "candidates")}
+          >
+            <Users className="h-4 w-4" />
+            Ứng viên
+            {state.status === "success" ? (
+              <span
+                className={cn(
+                  "rounded-full px-2 py-0.5 text-[10px] font-bold",
+                  view === "candidates"
+                    ? "bg-white/12 text-[#f0c97a]"
+                    : "bg-[#ece6d8] text-slate-600"
+                )}
+              >
+                {state.total}
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSwitchView("applications")}
+            aria-pressed={view === "applications"}
+            className={viewTabClass(view === "applications")}
+          >
+            <FileCheck2 className="h-4 w-4" />
+            Hồ sơ ứng tuyển
+            {applicationsCount !== null ? (
+              <span
+                className={cn(
+                  "rounded-full px-2 py-0.5 text-[10px] font-bold",
+                  view === "applications"
+                    ? "bg-white/12 text-[#f0c97a]"
+                    : "bg-[#ece6d8] text-slate-600"
+                )}
+              >
+                {applicationsCount}
+              </span>
+            ) : null}
+          </button>
+        </div>
+        <p className="text-[11px] leading-relaxed text-slate-500">
+          {view === "candidates"
+            ? "Hồ sơ cá nhân ứng viên — nguồn dữ liệu gốc, không lặp lại theo từng đơn tuyển."
+            : "Tiến trình ghép ứng viên với từng đơn tuyển — theo dõi riêng giai đoạn, phỏng vấn, Naitei và COE."}
+        </p>
+      </div>
 
       {feedback && (
         <div
@@ -238,8 +339,10 @@ export function CandidatesClient({
         </div>
       )}
 
+      {view === "candidates" && (
+        <>
       {/* Search & 4 Filters Bar */}
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+      <section className="surface-card p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-6">
           <div className="relative lg:col-span-2">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -248,7 +351,7 @@ export function CandidatesClient({
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="Tìm theo tên hoặc mã ứng viên..."
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-xs text-slate-900 focus:border-teal-500 focus:bg-white focus:outline-none"
+              className="input-field py-2 pr-3 pl-9 text-xs"
             />
           </div>
 
@@ -256,7 +359,7 @@ export function CandidatesClient({
             aria-label="Lọc theo quốc gia"
             value={nationality}
             onChange={(e) => setNationality(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:border-teal-500 focus:outline-none"
+            className="input-field text-xs"
           >
             <option value="">Tất cả quốc gia</option>
             {COUNTRIES.map((c) => (
@@ -270,7 +373,7 @@ export function CandidatesClient({
             aria-label="Lọc theo trình độ tiếng Nhật"
             value={jlpt}
             onChange={(e) => setJlpt(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:border-teal-500 focus:outline-none"
+            className="input-field text-xs"
           >
             <option value="">Tất cả tiếng Nhật</option>
             {JLPT_LEVELS.map((lvl) => (
@@ -284,7 +387,7 @@ export function CandidatesClient({
             aria-label="Lọc theo ngành nghề"
             value={sector}
             onChange={(e) => setSector(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:border-teal-500 focus:outline-none"
+            className="input-field text-xs"
           >
             <option value="">Tất cả ngành Tokutei</option>
             {TOKUTEI_SECTORS.map((s) => (
@@ -298,7 +401,7 @@ export function CandidatesClient({
             aria-label="Lọc theo trạng thái"
             value={stage}
             onChange={(e) => setStage(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:border-teal-500 focus:outline-none"
+            className="input-field text-xs"
           >
             <option value="">Tất cả trạng thái</option>
             {PIPELINE_STAGES.map((st) => (
@@ -312,7 +415,7 @@ export function CandidatesClient({
         </div>
 
         {hasActiveFilters && (
-          <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
+          <div className="mt-3 flex items-center justify-between border-t border-slate-200/70 pt-2.5 text-xs">
             <span className="text-slate-500">Đang áp dụng bộ lọc tìm kiếm</span>
             <button
               type="button"
@@ -362,7 +465,7 @@ export function CandidatesClient({
                 setEditingCandidate(null);
                 setModalMode("create");
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700"
+              className="btn-primary"
             >
               <Plus className="h-3.5 w-3.5" />
               Thêm ứng viên đầu tiên
@@ -372,8 +475,8 @@ export function CandidatesClient({
       )}
 
       {state.status === "success" && (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
-          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 text-xs text-slate-500">
+        <div className="surface-card overflow-hidden">
+          <div className="flex items-center justify-between border-b border-slate-200/70 px-5 py-3.5 text-xs text-slate-500">
             <span>
               Tổng số:{" "}
               <strong className="text-slate-900">{state.total}</strong> ứng viên
@@ -385,7 +488,7 @@ export function CandidatesClient({
 
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-              <thead className="bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
+              <thead className="bg-[#f8f5ef] text-[10px] font-semibold tracking-[0.1em] text-slate-500 uppercase">
                 <tr>
                   <th className="px-5 py-3">Mã hồ sơ</th>
                   <th className="px-5 py-3">Ứng viên</th>
@@ -398,7 +501,7 @@ export function CandidatesClient({
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {state.items.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50/80">
+                  <tr key={c.id} className="transition-colors hover:bg-[#faf7f0]">
                     <td className="px-5 py-3.5 font-mono text-[11px] text-slate-500">
                       {c.candidate_code ?? c.id.slice(0, 8)}
                     </td>
@@ -419,7 +522,7 @@ export function CandidatesClient({
                       {c.nationality}
                     </td>
                     <td className="px-5 py-3.5">
-                      <span className="rounded bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                      <span className="rounded-full bg-[#f0eadc] px-2.5 py-0.5 font-semibold text-slate-700">
                         {c.jlpt_level}
                       </span>
                     </td>
@@ -469,6 +572,17 @@ export function CandidatesClient({
           </div>
         </div>
       )}
+        </>
+      )}
+
+      {view === "applications" && (
+        <ApplicationsPanel
+          initialQuery={q}
+          refreshNonce={appRefreshNonce}
+          onCountChange={setApplicationsCount}
+          onSwitchToCandidates={() => handleSwitchView("candidates")}
+        />
+      )}
 
       {/* Create / Edit Modal */}
       {modalMode && (
@@ -490,6 +604,7 @@ export function CandidatesClient({
                   : `Đã cập nhật hồ sơ "${saved.full_name}" thành công.`,
             });
             void loadCandidates();
+            if (view === "applications") setAppRefreshNonce((n) => n + 1);
           }}
         />
       )}

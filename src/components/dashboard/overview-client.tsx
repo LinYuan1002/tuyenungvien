@@ -152,7 +152,7 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
       value: data.totals.candidates,
       href: "/candidates",
       icon: Users,
-      sub: "Hồ sơ Tokutei trên Supabase",
+      sub: "Hồ sơ cá nhân Tokutei trên Supabase",
     },
     {
       label: "Đơn tuyển đang mở",
@@ -164,9 +164,9 @@ function OverviewSuccessView({ data }: { data: OverviewMetrics }) {
     {
       label: "Hồ sơ ứng tuyển",
       value: data.totals.applications,
-      href: "/applications",
+      href: "/candidates?view=applications",
       icon: FileCheck2,
-      sub: "Ứng viên đã ghép đơn",
+      sub: "Liên kết ứng viên ↔ đơn tuyển",
     },
     {
       label: "Chờ phê duyệt",
