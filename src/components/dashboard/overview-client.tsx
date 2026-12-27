@@ -11,7 +11,7 @@ import {
   ArrowUpRight,
   CheckCircle2,
 } from "lucide-react";
-import type { OverviewMetrics } from "@/lib/dashboard/queries";
+import type { OverviewMetrics, QueryState } from "@/lib/dashboard/queries";
 import {
   EmptyState,
   ErrorState,
@@ -26,8 +26,28 @@ type ClientState =
   | { status: "empty"; data: OverviewMetrics }
   | { status: "error"; code: string; message: string; hint: string };
 
-export function OverviewClient() {
-  const [state, setState] = useState<ClientState>({ status: "loading" });
+function toClientState(result: QueryState<OverviewMetrics>): ClientState {
+  if (result.status === "error") {
+    return {
+      status: "error",
+      code: result.code,
+      message: result.message,
+      hint: result.hint,
+    };
+  }
+  return result.status === "empty"
+    ? { status: "empty", data: result.data }
+    : { status: "success", data: result.data };
+}
+
+export function OverviewClient({
+  initialResult,
+}: {
+  initialResult?: QueryState<OverviewMetrics>;
+}) {
+  const [state, setState] = useState<ClientState>(() =>
+    initialResult ? toClientState(initialResult) : { status: "loading" }
+  );
   const [refreshing, setRefreshing] = useState(false);
 
   const loadOverview = useCallback(async (isRefresh = false) => {
@@ -72,8 +92,10 @@ export function OverviewClient() {
   }, []);
 
   useEffect(() => {
+    // Initial data was already server-rendered; only fetch on manual actions.
+    if (initialResult) return;
     void loadOverview(false);
-  }, [loadOverview]);
+  }, [initialResult, loadOverview]);
 
   return (
     <div className="space-y-6">

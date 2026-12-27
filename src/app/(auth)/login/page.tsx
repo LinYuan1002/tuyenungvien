@@ -1,13 +1,13 @@
 import Link from "next/link";
-import { ArrowLeft, CheckCircle2 } from "lucide-react";
+import { ArrowLeft, CheckCircle2, QrCode } from "lucide-react";
 import { LoginForm } from "@/components/auth/login-form";
 import { RecruitmentOrbitScene } from "@/components/visuals/recruitment-orbit-scene";
 
 export const dynamic = "force-dynamic";
 
 const HIGHLIGHTS = [
-  "Pipeline Tokutei 8 giai đoạn, đồng bộ trạng thái thời gian thực",
-  "AI soạn nội dung đa kênh — con người phê duyệt trước khi gửi",
+  "Phễu Tokutei 8 giai đoạn cho ứng viên Indonesia → COE/Visa Nhật Bản",
+  "AI dịch Indonesia ↔ Việt & soạn nội dung đa kênh — con người phê duyệt trước khi gửi",
   "Phân quyền RBAC & Row Level Security cho từng vai trò",
 ];
 
@@ -17,6 +17,13 @@ export default async function LoginPage({
   searchParams: Promise<{ next?: string; reason?: string }>;
 }) {
   const { next, reason } = await searchParams;
+
+  // Built-in local WhatsApp Web pairing page is available in dev/local setups
+  // (or when an explicit pairing token / loopback opt-in is configured).
+  const showWaPairingLink =
+    process.env.NODE_ENV !== "production" ||
+    process.env.WA_WEB_PAIRING_ALLOW_LOOPBACK?.trim() === "1" ||
+    Boolean(process.env.WA_WEB_PAIRING_TOKEN?.trim());
 
   return (
     <main className="grid min-h-screen bg-[#f5f1e8] lg:grid-cols-[1.05fr_0.95fr]">
@@ -63,8 +70,9 @@ export default async function LoginPage({
             <span className="text-[#8fd1c0]">không còn thủ công.</span>
           </h2>
           <p className="mt-5 max-w-md text-sm leading-relaxed text-white/65">
-            Một hệ điều hành tuyển dụng duy nhất cho đội ngũ Nhật — từ nguồn ứng
-            viên, hồ sơ, phỏng vấn đến CSKH đa kênh có kiểm soát.
+            Một hệ điều hành tuyển dụng duy nhất cho đội ngũ vận hành — từ
+            nguồn ứng viên Indonesia, hồ sơ, phỏng vấn đến CSKH đa kênh có
+            kiểm soát.
           </p>
 
           <ul className="mt-8 space-y-3">
@@ -110,14 +118,25 @@ export default async function LoginPage({
             sessionExpired={reason === "session_expired"}
           />
 
-          <div className="mt-6 flex items-center justify-between gap-3 px-1 text-xs text-slate-500">
-            <Link
-              href="/landing"
-              className="inline-flex items-center gap-1.5 font-medium text-teal-700 transition-colors hover:text-teal-800"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Về trang giới thiệu
-            </Link>
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3 px-1 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-4">
+              <Link
+                href="/landing"
+                className="inline-flex items-center gap-1.5 font-medium text-teal-700 transition-colors hover:text-teal-800"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Về trang giới thiệu
+              </Link>
+              {showWaPairingLink ? (
+                <Link
+                  href="/wa-web"
+                  className="inline-flex items-center gap-1.5 font-medium text-teal-700 transition-colors hover:text-teal-800"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  Kết nối WhatsApp Web
+                </Link>
+              ) : null}
+            </div>
             <span className="text-[11px] text-slate-400">
               Cần tài khoản? Liên hệ quản trị viên.
             </span>

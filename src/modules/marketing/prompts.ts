@@ -29,9 +29,31 @@ export interface MarketingContentRequest {
   extraNotes?: string | null;
 }
 
+export interface StoryboardScene {
+  second: string;
+  visual: string;
+  voiceover: string;
+}
+
+export interface GeneratedMarketingContent {
+  headline: string;
+  caption: string;
+  hashtags: string[];
+  callToAction: string;
+  vietnameseSummary: string;
+  imagePrompt: string;
+  videoPrompt: string;
+  storyboard: StoryboardScene[];
+  model: string;
+  /** True when content had to be built from the local template because AI providers failed. */
+  isFallback?: boolean;
+  /** Safe, short explanation shown to the user when isFallback is true. */
+  fallbackReason?: string;
+}
+
 const LANGUAGE_LABELS: Record<MarketingLanguage, string> = {
   id: "Bahasa Indonesia (tự nhiên, gần gũi với ứng viên Indonesia muốn đi làm tại Nhật Bản)",
-  vi: "Tiếng Việt (rõ ràng, chuyên nghiệp, dễ đọc cho ứng viên Việt Nam)",
+  vi: "Tiếng Việt (rõ ràng, chuyên nghiệp, dùng cho nội bộ / đối tác người Việt)",
   ja: "日本語 (自然で丁寧な求人広報トーン)",
 };
 
@@ -50,20 +72,31 @@ const TONE_LABELS: Record<MarketingTone, string> = {
   professional: "Chuyên nghiệp, chuẩn mực doanh nghiệp Nhật Bản",
 };
 
-function formatGenderText(gender?: "any" | "male" | "female"): string {
+export function formatGenderText(gender?: "any" | "male" | "female"): string {
   if (gender === "male") return "Nam (Pria / 男性)";
   if (gender === "female") return "Nữ (Wanita / 女性)";
   return "Nam & Nữ (Pria & Wanita / 男女不問)";
 }
 
+export function formatJobLanguageRequirement(
+  job: Pick<MarketingJobContext, "required_jlpt" | "accept_jft_basic">
+): string {
+  if (job.required_jlpt === "JFT-Basic") return "JFT-Basic";
+  return job.accept_jft_basic
+    ? `${job.required_jlpt} hoặc JFT-Basic`
+    : job.required_jlpt;
+}
+
 export function buildMarketingContentSystemPrompt(): string {
   return [
-    "Bạn là Giám đốc Marketing của hệ thống Recruitment OS chuyên tuyển dụng nhân lực Tokutei Ginou (特定技能) và Kỹ sư làm việc tại Nhật Bản.",
+    "Bạn là Giám đốc Marketing của hệ thống Recruitment OS chuyên tuyển dụng nhân lực Tokutei Ginou (特定技能) cho ứng viên Indonesia làm việc tại Nhật Bản.",
+    "PHẠM VI TUYỂN DỤNG HIỆN TẠI: Chỉ tuyển ứng viên quốc tịch Indonesia đi làm tại Nhật Bản; ưu tiên bài đăng bằng Bahasa Indonesia (ID), nhưng vẫn hỗ trợ Tiếng Việt (nội bộ) và Tiếng Nhật khi được yêu cầu.",
     "QUY TẮC TUÂN THỦ BẮT BUỘC (KHÔNG ĐƯỢC VI PHẠM):",
     "1. KHÔNG BAO GIỜ cam kết đậu visa 100%, đậu phỏng vấn 100%, hay đảm bảo hợp đồng chắc chắn.",
     "2. KHÔNG BAO GIỜ tự bịa mức lương, tiền thưởng, phí dịch vụ hoặc phúc lợi nếu dữ liệu đầu vào không cung cấp. Nếu không có mức lương, ghi rõ 'Liên hệ tư vấn để nhận chi tiết mức lương theo đúng thông báo doanh nghiệp' (hoặc tương đương bằng ngôn ngữ mục tiêu).",
     "3. Giữ nguyên chính xác mã đơn hàng, tên tỉnh Nhật Bản, số lượng tuyển, giới tính và trình độ JLPT/JFT-Basic từ dữ liệu đầu vào.",
-    "4. Trả về DUY NHẤT một JSON hợp lệ (không bọc markdown ```json), gồm đúng các trường:",
+    "4. Nếu phần ghi chú bổ sung có số điện thoại, hotline, Zalo, WhatsApp, link đăng ký hoặc lịch phỏng vấn, đây là thông tin liên hệ tuyển dụng hợp lệ: hãy giữ nguyên chính xác (không tự đổi số, không bịa thêm số khác) và đưa vào cuối caption hoặc callToAction.",
+    "5. Trả về DUY NHẤT một JSON hợp lệ (không bọc markdown ```json, không thêm chữ giải thích ngoài JSON), gồm đúng các trường:",
     '   - "headline": string (tiêu đề ngắn thu hút)',
     '   - "caption": string (nội dung bài đăng hoàn chỉnh bằng ngôn ngữ mục tiêu, có xuống dòng rõ ràng)',
     '   - "hashtags": string[] (6-10 hashtag không chứa khoảng trắng, bắt đầu bằng #)',
@@ -86,12 +119,7 @@ export function buildMarketingContentUserPrompt(
 
   if (req.jobOrder) {
     const j = req.jobOrder;
-    const langReq =
-      j.required_jlpt === "JFT-Basic"
-        ? "JFT-Basic"
-        : j.accept_jft_basic
-          ? `${j.required_jlpt} hoặc JFT-Basic`
-          : j.required_jlpt;
+    const langReq = formatJobLanguageRequirement(j);
 
     lines.push(
       "",
@@ -125,12 +153,15 @@ export function buildMarketingContentUserPrompt(
   }
 
   if (req.extraNotes?.trim()) {
-    lines.push("", `Ghi chú bổ sung từ nhân sự Marketing: ${req.extraNotes.trim()}`);
+    lines.push(
+      "",
+      `Ghi chú bổ sung từ nhân sự Marketing (giữ nguyên nội dung liên hệ nếu có, không tự bịa thêm): ${req.extraNotes.trim()}`
+    );
   }
 
   lines.push(
     "",
-    "Hãy trả về duy nhất JSON theo đúng cấu trúc đã yêu cầu."
+    "Hãy trả về duy nhất JSON theo đúng cấu trúc đã yêu cầu, không bọc markdown, không thêm chữ ngoài JSON."
   );
 
   return lines.join("\n");

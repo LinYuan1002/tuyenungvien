@@ -2,6 +2,7 @@ import { env, getIntegrationStatus } from "@/lib/env";
 import { PageHeader, StatusBadge } from "@/components/shared/data-states";
 import { ConnectionTester } from "@/components/dashboard/connection-tester";
 import { ChannelConnectionsPanel } from "@/components/settings/channel-connections-panel";
+import { WhatsAppWebPanel } from "@/components/settings/whatsapp-web-panel";
 import { UserAiKeysPanel } from "@/components/settings/user-ai-keys-panel";
 import { UserAiProfilePanel } from "@/components/settings/user-ai-profile-panel";
 
@@ -21,7 +22,7 @@ export default function SettingsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Cấu hình hạ tầng, kết nối kênh mạng xã hội chính thức (Meta / Zalo OA) và ma trận phân quyền 6 vai trò."
+        description="Cấu hình hạ tầng, kết nối WhatsApp (QR như WhatsApp Web hoặc Cloud API chính thức), mạng xã hội chính thức (Meta / Zalo OA) và ma trận phân quyền 6 vai trò."
       />
 
       <section className="grid gap-6 lg:grid-cols-2">
@@ -77,6 +78,8 @@ export default function SettingsPage() {
       <UserAiKeysPanel />
 
       <UserAiProfilePanel />
+
+      <WhatsAppWebPanel appUrl={env.NEXT_PUBLIC_APP_URL} />
 
       <ChannelConnectionsPanel appUrl={env.NEXT_PUBLIC_APP_URL} />
 

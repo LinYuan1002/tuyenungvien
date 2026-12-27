@@ -59,22 +59,23 @@ INSERT INTO public.job_orders (
   )
 ON CONFLICT (id) DO NOTHING;
 
--- 2. Candidates (Ứng viên Tokutei mẫu)
+-- 2. Candidates (Ứng viên Tokutei Indonesia mẫu)
 INSERT INTO public.candidates (
   id, candidate_code, full_name, full_name_kana, email, phone,
-  date_of_birth, gender, jlpt_level, tokutei_sector, tokutei_cert_passed,
+  date_of_birth, gender, nationality, jlpt_level, tokutei_sector, tokutei_cert_passed,
   location_status, current_prefecture, visa_type, visa_expires_at,
   source_channel, stage, ai_match_score, notes
 ) VALUES
   (
     '22222222-2222-4222-8222-222222222201',
     'CAND-2026-0001',
-    'Nguyễn Thị Lan Anh',
-    'グエン・ティ・ラン・アイン',
-    'lananh.tokutei@example.com',
-    '+84901234501',
+    'Siti Rahmawati',
+    'スィティ・ラフマワティ',
+    'siti.rahmawati@example.com',
+    '+6281234567001',
     '1999-05-14',
     'female',
+    'Indonesia',
     'N3',
     'kaigo',
     TRUE,
@@ -82,20 +83,21 @@ INSERT INTO public.candidates (
     'Osaka',
     'Technical Intern Training 2',
     '2027-02-20',
-    'zalo',
+    'whatsapp',
     'interview',
     92.50,
-    'Hoàn thành 3 năm TTS Kaigo, giao tiếp tiếng Nhật tốt.'
+    'Hoàn thành 3 năm TTS Kaigo tại Osaka, giao tiếp tiếng Nhật tốt.'
   ),
   (
     '22222222-2222-4222-8222-222222222202',
     'CAND-2026-0002',
-    'Trần Minh Quân',
-    'チャン・ミン・クアン',
-    'minhquan.tokutei@example.com',
-    '+84901234502',
+    'Budi Santoso',
+    'ブディ・サントソ',
+    'budi.santoso@example.com',
+    '+6281234567002',
     '1997-11-02',
     'male',
+    'Indonesia',
     'N4',
     'food_beverage_manufacturing',
     TRUE,
@@ -103,20 +105,21 @@ INSERT INTO public.candidates (
     NULL,
     NULL,
     NULL,
-    'facebook',
+    'whatsapp',
     'rirekisho',
     86.00,
-    'Đã đỗ kỳ thi Tokutei Thực phẩm tại Hà Nội, sẵn sàng bay.'
+    'Đã đỗ kỳ thi Tokutei Thực phẩm tại Jakarta, sẵn sàng bay.'
   ),
   (
     '22222222-2222-4222-8222-222222222203',
     'CAND-2026-0003',
-    'Lê Hoàng Nam',
-    'レ・ホアン・ナム',
-    'hoangnam.tokutei@example.com',
+    'Agus Pratama',
+    'アグス・プラタマ',
+    'agus.pratama@example.com',
     '+81801234503',
     '2000-08-22',
     'male',
+    'Indonesia',
     'N3',
     'food_service',
     TRUE,
@@ -127,7 +130,7 @@ INSERT INTO public.candidates (
     'line',
     'naitei',
     94.00,
-    'Du học sinh tốt nghiệp Senmon, đã có chứng chỉ Ngoại thực.'
+    'Du học sinh Indonesia tốt nghiệp Senmon tại Tokyo, đã có chứng chỉ Ngoại thực.'
   )
 ON CONFLICT (id) DO NOTHING;
 
@@ -178,7 +181,7 @@ INSERT INTO public.documents (
     '22222222-2222-4222-8222-222222222201',
     '33333333-3333-4333-8333-333333333301',
     'zairyu_card',
-    'lan-anh-zairyu-card.pdf',
+    'siti-rahmawati-zairyu-card.pdf',
     'candidates/22222222-2222-4222-8222-222222222201/zairyu-card.pdf',
     'application/pdf',
     '2027-02-20'
@@ -188,7 +191,7 @@ INSERT INTO public.documents (
     '22222222-2222-4222-8222-222222222202',
     '33333333-3333-4333-8333-333333333302',
     'tokutei_certificate',
-    'minh-quan-food-cert.pdf',
+    'budi-santoso-food-cert.pdf',
     'candidates/22222222-2222-4222-8222-222222222202/food-cert.pdf',
     'application/pdf',
     NULL
@@ -203,10 +206,10 @@ INSERT INTO public.conversations (
     '55555555-5555-4555-8555-555555555501',
     '22222222-2222-4222-8222-222222222201',
     '33333333-3333-4333-8333-333333333301',
-    'zalo',
+    'whatsapp',
     'outbound',
     'Recruiter Bot',
-    'Chào Lan Anh, lịch phỏng vấn với Sakura Care Medical Corp. đã được chốt vào 14:00 giờ Nhật ngày 15/12/2026.'
+    'Chào Siti Rahmawati, lịch phỏng vấn với Sakura Care Medical Corp. đã được chốt vào 14:00 giờ Nhật ngày 15/12/2026.'
   )
 ON CONFLICT (id) DO NOTHING;
 
@@ -235,7 +238,7 @@ INSERT INTO public.approvals (
     '33333333-3333-4333-8333-333333333303',
     'coe_submission',
     'pending',
-    'Hồ sơ chuyển đổi tư cách lưu trú sang Tokutei của Lê Hoàng Nam đã đủ giấy tờ, đề nghị duyệt nộp Cục XNC.'
+    'Hồ sơ chuyển đổi tư cách lưu trú sang Tokutei của Agus Pratama đã đủ giấy tờ, đề nghị duyệt nộp Cục XNC.'
   )
 ON CONFLICT (id) DO NOTHING;
 

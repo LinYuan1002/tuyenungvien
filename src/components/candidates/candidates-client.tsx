@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  Download,
   Eye,
   FileCheck2,
+  Loader2,
+  MessageSquareText,
   Pencil,
   Plus,
   RefreshCw,
@@ -18,8 +21,13 @@ import {
 import { cn } from "@/lib/utils/cn";
 import {
   JLPT_LEVELS,
+  PENDING_SECTOR_CODE,
   PIPELINE_STAGES,
   TOKUTEI_SECTORS,
+  getJlptShortLabel,
+  getLocationStatusShortLabel,
+  getTokuteiSectorNameVi,
+  isTokuteiLanguageQualified,
 } from "@/lib/utils/tokutei";
 import type { CandidateRecord } from "@/modules/candidates/schema";
 import {
@@ -33,9 +41,18 @@ import {
   CandidateFormModal,
   COUNTRIES,
 } from "@/components/candidates/candidate-form-modal";
+import {
+  MessageImportModal,
+  downloadCandidatesExcel,
+} from "@/components/candidates/message-import-modal";
 import { ApplicationsPanel } from "@/components/applications/applications-panel";
 
 type CandidatesView = "candidates" | "applications";
+
+export type InitialCandidatesState =
+  | { status: "empty" }
+  | { status: "success"; items: CandidateRecord[]; total: number }
+  | { status: "error"; code: string; message: string; hint: string };
 
 type FetchState =
   | { status: "loading" }
@@ -46,14 +63,18 @@ type FetchState =
 export function CandidatesClient({
   initialQuery = "",
   initialView = "candidates",
+  initialCandidates,
+  initialApplications,
 }: {
   initialQuery?: string;
   initialView?: CandidatesView;
+  initialCandidates?: InitialCandidatesState;
+  initialApplications?: import("@/lib/dashboard/queries").ApplicationRow[];
 }) {
   const router = useRouter();
   const [view, setView] = useState<CandidatesView>(initialView);
   const [applicationsCount, setApplicationsCount] = useState<number | null>(
-    null
+    initialApplications ? initialApplications.length : null
   );
   const [appRefreshNonce, setAppRefreshNonce] = useState(0);
   const [q, setQ] = useState(initialQuery);
@@ -62,10 +83,20 @@ export function CandidatesClient({
   const [sector, setSector] = useState("");
   const [stage, setStage] = useState("");
 
-  const [state, setState] = useState<FetchState>({ status: "loading" });
+  const [state, setState] = useState<FetchState>(
+    () => initialCandidates ?? { status: "loading" }
+  );
+  const currentQueryKey = JSON.stringify([q, nationality, jlpt, sector, stage]);
+  const initialQueryKeyRef = useRef<string | null>(
+    initialCandidates
+      ? JSON.stringify([initialQuery, "", "", "", ""])
+      : null
+  );
   const [modalMode, setModalMode] = useState<"create" | "edit" | null>(null);
   const [editingCandidate, setEditingCandidate] =
     useState<CandidateRecord | null>(null);
+  const [showMessageImport, setShowMessageImport] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<CandidateRecord | null>(
     null
@@ -127,11 +158,15 @@ export function CandidatesClient({
   }, [q, nationality, jlpt, sector, stage]);
 
   useEffect(() => {
+    // First screen was already server-rendered with real data for this exact
+    // filter set (also safe under React StrictMode double-effects).
+    if (initialQueryKeyRef.current === currentQueryKey) return;
+    initialQueryKeyRef.current = null;
     const timer = setTimeout(() => {
       void loadCandidates();
-    }, 150);
+    }, 200);
     return () => clearTimeout(timer);
-  }, [loadCandidates]);
+  }, [loadCandidates, currentQueryKey]);
 
   async function handleDirectDelete() {
     if (!deleteTarget) return;
@@ -204,6 +239,31 @@ export function CandidatesClient({
 
   const hasActiveFilters = Boolean(q || nationality || jlpt || sector || stage);
 
+  async function handleExportExcel() {
+    setExportingExcel(true);
+    setFeedback(null);
+    try {
+      const result = await downloadCandidatesExcel({
+        q,
+        nationality,
+        jlpt,
+        sector,
+        stage,
+        includeMessages: true,
+      });
+      if (!result.ok) {
+        setFeedback({ type: "error", text: result.message });
+      } else {
+        setFeedback({
+          type: "success",
+          text: `Đã xuất danh sách ứng viên & lịch sử tin nhắn ra Excel (${result.filename}).`,
+        });
+      }
+    } finally {
+      setExportingExcel(false);
+    }
+  }
+
   const handleSwitchView = useCallback(
     (next: CandidatesView) => {
       setView(next);
@@ -231,9 +291,9 @@ export function CandidatesClient({
       <PageHeader
         eyebrow="Candidates & Applications"
         title="Ứng viên & Hồ sơ"
-        description="Một không gian hợp nhất: hồ sơ ứng viên Tokutei (thông tin, tiếng Nhật, ngành nghề) và hồ sơ ứng tuyển theo đơn tuyển (phỏng vấn, Naitei, COE/Visa)."
+        description="Một không gian hợp nhất: hồ sơ ứng viên Tokutei Indonesia (thông tin, tiếng Nhật, ngành nghề) và hồ sơ ứng tuyển theo đơn tuyển (phỏng vấn, Naitei, COE/Visa)."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -247,6 +307,27 @@ export function CandidatesClient({
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Làm mới
+            </button>
+            <button
+              type="button"
+              disabled={exportingExcel}
+              onClick={() => void handleExportExcel()}
+              className="btn-secondary disabled:opacity-55"
+            >
+              {exportingExcel ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              Xuất Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowMessageImport(true)}
+              className="btn-secondary"
+            >
+              <MessageSquareText className="h-3.5 w-3.5" />
+              Đọc từ tin nhắn
             </button>
             <button
               type="button"
@@ -361,10 +442,10 @@ export function CandidatesClient({
             onChange={(e) => setNationality(e.target.value)}
             className="input-field text-xs"
           >
-            <option value="">Tất cả quốc gia</option>
+            <option value="">Tất cả quốc gia (đang tuyển: Indonesia)</option>
             {COUNTRIES.map((c) => (
               <option key={c} value={c}>
-                {c}
+                {c === "Indonesia" ? "Indonesia (đang tuyển)" : c}
               </option>
             ))}
           </select>
@@ -390,6 +471,7 @@ export function CandidatesClient({
             className="input-field text-xs"
           >
             <option value="">Tất cả ngành Tokutei</option>
+            <option value={PENDING_SECTOR_CODE}>Chờ phân loại ngành</option>
             {TOKUTEI_SECTORS.map((s) => (
               <option key={s.code} value={s.code}>
                 {s.nameVi}
@@ -409,8 +491,6 @@ export function CandidatesClient({
                 {st.labelVi}
               </option>
             ))}
-            <option value="rejected">Từ chối</option>
-            <option value="withdrawn">Rút hồ sơ</option>
           </select>
         </div>
 
@@ -456,7 +536,7 @@ export function CandidatesClient({
           description={
             hasActiveFilters
               ? "Thử thay đổi từ khóa hoặc xóa bớt bộ lọc để xem toàn bộ danh sách."
-              : "Bấm nút Thêm ứng viên để tạo hồ sơ đầu tiên trên Supabase."
+              : "Bấm nút Thêm ứng viên để tạo hồ sơ ứng viên Indonesia đầu tiên trên Supabase."
           }
           action={
             <button
@@ -519,15 +599,34 @@ export function CandidatesClient({
                       ) : null}
                     </td>
                     <td className="px-5 py-3.5 text-slate-600">
-                      {c.nationality}
+                      <span
+                        className={cn(
+                          "font-medium",
+                          c.nationality === "Indonesia"
+                            ? "text-slate-900"
+                            : "text-slate-500"
+                        )}
+                      >
+                        {c.nationality}
+                      </span>
+                      <p className="text-[10px] text-slate-400">
+                        {getLocationStatusShortLabel(c.location_status)}
+                      </p>
                     </td>
                     <td className="px-5 py-3.5">
-                      <span className="rounded-full bg-[#f0eadc] px-2.5 py-0.5 font-semibold text-slate-700">
-                        {c.jlpt_level}
+                      <span
+                        className={cn(
+                          "rounded-full px-2.5 py-0.5 font-semibold",
+                          isTokuteiLanguageQualified(c.jlpt_level)
+                            ? "bg-[#f0eadc] text-slate-700"
+                            : "bg-amber-50 text-amber-700 ring-1 ring-amber-200"
+                        )}
+                      >
+                        {getJlptShortLabel(c.jlpt_level)}
                       </span>
                     </td>
                     <td className="px-5 py-3.5 text-slate-600">
-                      {c.tokutei_sector}
+                      {getTokuteiSectorNameVi(c.tokutei_sector)}
                     </td>
                     <td className="px-5 py-3.5">
                       <StatusBadge value={c.stage} />
@@ -579,8 +678,25 @@ export function CandidatesClient({
         <ApplicationsPanel
           initialQuery={q}
           refreshNonce={appRefreshNonce}
+          initialItems={initialApplications}
           onCountChange={setApplicationsCount}
           onSwitchToCandidates={() => handleSwitchView("candidates")}
+        />
+      )}
+
+      {/* Message Paste Import Modal */}
+      {showMessageImport && (
+        <MessageImportModal
+          onClose={() => setShowMessageImport(false)}
+          onSaved={({ message, isError }) => {
+            setShowMessageImport(false);
+            setFeedback({
+              type: isError ? "error" : "success",
+              text: message,
+            });
+            void loadCandidates();
+            if (view === "applications") setAppRefreshNonce((n) => n + 1);
+          }}
         />
       )}
 

@@ -31,6 +31,12 @@ const serverEnvSchema = z.object({
   ZALO_OA_SECRET_KEY: z.string().min(1).optional(),
   ZALO_OA_ACCESS_TOKEN: z.string().min(1).optional(),
   ZALO_OA_ID: z.string().min(1).optional(),
+  // Optional self-hosted WhatsApp Web (QR linked-device) bridge (unofficial).
+  WA_WEB_BRIDGE_URL: z.string().url().optional(),
+  WA_WEB_BRIDGE_SECRET: z.string().min(1).optional(),
+  WA_BRIDGE_CALLBACK_URL: z.string().url().optional(),
+  WA_WEB_PAIRING_TOKEN: z.string().min(1).optional(),
+  WA_WEB_PAIRING_ALLOW_LOOPBACK: z.string().optional(),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
@@ -73,6 +79,11 @@ function parseEnv(): ServerEnv {
     ZALO_OA_SECRET_KEY: process.env.ZALO_OA_SECRET_KEY || undefined,
     ZALO_OA_ACCESS_TOKEN: process.env.ZALO_OA_ACCESS_TOKEN || undefined,
     ZALO_OA_ID: process.env.ZALO_OA_ID || undefined,
+    WA_WEB_BRIDGE_URL: process.env.WA_WEB_BRIDGE_URL || undefined,
+    WA_WEB_BRIDGE_SECRET: process.env.WA_WEB_BRIDGE_SECRET || undefined,
+    WA_BRIDGE_CALLBACK_URL: process.env.WA_BRIDGE_CALLBACK_URL || undefined,
+    WA_WEB_PAIRING_TOKEN: process.env.WA_WEB_PAIRING_TOKEN || undefined,
+    WA_WEB_PAIRING_ALLOW_LOOPBACK: process.env.WA_WEB_PAIRING_ALLOW_LOOPBACK || undefined,
   });
 
   if (!parsed.success) {

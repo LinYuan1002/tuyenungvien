@@ -3,6 +3,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CreateConversationInput } from "@/modules/candidates/schema";
 
 const CHANNEL_CODES: Record<CreateConversationInput["channel"], string> = {
+  whatsapp: "whatsapp",
+  messenger: "messenger",
+  instagram: "instagram",
   internal: "internal",
   zalo: "zalo_oa",
   line: "line",
@@ -12,7 +15,12 @@ const CHANNEL_CODES: Record<CreateConversationInput["channel"], string> = {
   ai_copilot: "ai_copilot",
 };
 
-const CHANNEL_LABELS: Record<string, string> = {
+// Channels accepted directly by conversations.channel after migration 0012.
+const DIRECT_CONTACT_CHANNELS = new Set(["whatsapp", "messenger", "instagram"]);
+
+// Legacy fallback keeps inserts working on databases that have not applied
+// migration 202612270012_indonesia_contact_channels_config.sql yet.
+const LEGACY_CHANNEL_FALLBACK: Record<string, string> = {
   internal: "internal",
   zalo_oa: "zalo",
   line: "line",
@@ -25,6 +33,17 @@ const CHANNEL_LABELS: Record<string, string> = {
   whatsapp: "internal",
   telegram: "internal",
 };
+
+export function resolveStoredConversationChannel(channelCode: string): {
+  primary: string;
+  legacyFallback: string;
+} {
+  const legacyFallback = LEGACY_CHANNEL_FALLBACK[channelCode] ?? "internal";
+  return {
+    primary: DIRECT_CONTACT_CHANNELS.has(channelCode) ? channelCode : legacyFallback,
+    legacyFallback,
+  };
+}
 
 export type ThreadChannel = CreateConversationInput["channel"] | "website_chat";
 
@@ -40,7 +59,8 @@ export async function getOrCreateCandidateThread(
 ): Promise<string> {
   const channelCode = CHANNEL_CODES[params.channel as CreateConversationInput["channel"]]
     ?? params.channel;
-  const legacyChannel = CHANNEL_LABELS[channelCode] ?? "internal";
+  const { primary: storedChannel, legacyFallback } =
+    resolveStoredConversationChannel(channelCode);
 
   const { data: channel, error: channelError } = await supabase
     .from("communication_channels")
@@ -52,14 +72,15 @@ export async function getOrCreateCandidateThread(
     throw new Error(`Không tìm thấy kênh hội thoại ${channelCode}: ${channelError?.message ?? "missing channel"}`);
   }
 
+  // Match by channel_id (not the legacy text column) so threads created before
+  // migration 0012 and threads created after it are treated as the same thread.
   const findThread = async () => {
     let query = supabase
       .from("conversations")
       .select("id")
       .eq("record_kind", "thread")
       .eq("candidate_id", params.candidateId)
-      .eq("channel_id", channel.id)
-      .eq("channel", legacyChannel);
+      .eq("channel_id", channel.id);
     query = params.externalThreadId
       ? query.eq("external_thread_id", params.externalThreadId)
       : query.is("external_thread_id", null);
@@ -72,25 +93,38 @@ export async function getOrCreateCandidateThread(
   }
   if (existing.data) return existing.data.id as string;
 
-  const now = new Date().toISOString();
-  const { data: created, error: createError } = await supabase
-    .from("conversations")
-    .insert({
-      candidate_id: params.candidateId,
-      channel: legacyChannel,
-      channel_id: channel.id,
-      external_thread_id: params.externalThreadId ?? null,
-      direction: "system",
-      sender_name: params.senderName ?? `${channelCode}_hub`,
-      content: "[THREAD_HEADER_V2]",
-      record_kind: "thread",
-      thread_status: "open",
-      primary_language: params.primaryLanguage ?? "vi",
-      last_message_at: now,
-      metadata: { channel_code: channelCode },
-    })
-    .select("id")
-    .single();
+  const insertThread = async (channelValue: string) => {
+    const now = new Date().toISOString();
+    return supabase
+      .from("conversations")
+      .insert({
+        candidate_id: params.candidateId,
+        channel: channelValue,
+        channel_id: channel.id,
+        external_thread_id: params.externalThreadId ?? null,
+        direction: "system",
+        sender_name: params.senderName ?? `${channelCode}_hub`,
+        content: "[THREAD_HEADER_V2]",
+        record_kind: "thread",
+        thread_status: "open",
+        primary_language: params.primaryLanguage ?? "vi",
+        last_message_at: now,
+        metadata: { channel_code: channelCode },
+      })
+      .select("id")
+      .single();
+  };
+
+  let { data: created, error: createError } = await insertThread(storedChannel);
+
+  // Databases still enforcing the pre-0012 channel list reject the new codes;
+  // transparently fall back to the legacy column value while metadata keeps the
+  // exact channel code.
+  if (createError?.code === "23514" && legacyFallback !== storedChannel) {
+    const fallback = await insertThread(legacyFallback);
+    created = fallback.data;
+    createError = fallback.error;
+  }
 
   if (createError?.code === "23505") {
     const recovered = await findThread();

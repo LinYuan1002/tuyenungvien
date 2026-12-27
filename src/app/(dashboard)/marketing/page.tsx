@@ -64,7 +64,7 @@ export default async function MarketingPage() {
     <div className="space-y-6">
       <PageHeader
         title="Phòng Marketing AI"
-        description="Tạo nội dung đa ngôn ngữ (Indonesia / Việt / Nhật), tạo ảnh & video quảng cáo bằng Gemini AI, duyệt và đăng bài lên Facebook, Instagram & n8n."
+        description="Tạo nội dung đa ngôn ngữ (Bahasa Indonesia / Việt / Nhật) cho ứng viên Indonesia, prompt ảnh & video chuẩn theo đơn hàng (luôn có bản Offline dự phòng), tạo ảnh/video bằng Gemini AI, duyệt và đăng bài lên Facebook, Instagram & n8n."
       />
 
       {jobsResult.status === "error" ? (

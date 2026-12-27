@@ -10,7 +10,6 @@ import {
   Mail,
   ShieldCheck,
 } from "lucide-react";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { sanitizeNextPath } from "@/lib/auth/route-policy";
 
 export function LoginForm({
@@ -32,6 +31,11 @@ export function LoginForm({
     setErrorMsg(null);
 
     try {
+      // Load the Supabase browser SDK on demand so the login page ships much
+      // less JavaScript on first paint; the chunk is fetched when the user submits.
+      const { createSupabaseBrowserClient } = await import(
+        "@/lib/supabase/client"
+      );
       const supabase = createSupabaseBrowserClient();
       const { error } = await supabase.auth.signInWithPassword({
         email: email.trim(),
@@ -73,8 +77,7 @@ export function LoginForm({
       </div>
 
       <p className="mt-4 text-sm leading-relaxed text-slate-600">
-        Cổng vận hành Tokutei AI Console — pipeline, Marketing Studio, CSKH đa
-        kênh và hàng đợi phê duyệt trong một nơi.
+        Cổng vận hành Tokutei AI Console cho tuyển dụng ứng viên Indonesia — pipeline, Marketing Studio, CSKH đa kênh và hàng đợi phê duyệt trong một nơi.
       </p>
 
       {sessionExpired && (

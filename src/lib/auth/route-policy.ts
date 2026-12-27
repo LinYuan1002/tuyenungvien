@@ -7,11 +7,15 @@ export type RouteClassification =
 const PUBLIC_EXACT_ROUTES = new Set([
   "/landing",
   "/login",
+  // Built-in local WhatsApp Web QR pairing page. The page itself fails closed
+  // via `canAccessLocalPairing` (loopback-only in dev / explicit token).
+  "/wa-web",
   "/api/health",
   "/api/auth/logout",
   "/api/webhooks/n8n/candidate-intake",
   "/api/webhooks/meta",
   "/api/webhooks/zalo-oa",
+  "/api/whatsapp-web/inbound",
 ]);
 
 export function classifyRoute(pathname: string): RouteClassification {

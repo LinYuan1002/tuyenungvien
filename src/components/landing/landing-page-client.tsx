@@ -2,8 +2,6 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
-import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -49,7 +47,7 @@ const FEATURES = [
     tag: "Marketing Studio",
     title: "Nội dung, ảnh & video đa ngôn ngữ",
     description:
-      "Sinh caption Việt / Indonesia / Nhật, ảnh quảng cáo và video kịch bản theo đúng dữ liệu Job Order — không bịa mức lương hay cam kết visa.",
+      "Sinh caption Indonesia / Việt / Nhật, ảnh quảng cáo và video kịch bản theo đúng dữ liệu Job Order — không bịa mức lương hay cam kết visa.",
     accent: "amber",
   },
   {
@@ -126,104 +124,130 @@ export function LandingPageClient() {
     const root = rootRef.current;
     if (!root) return;
 
-    gsap.registerPlugin(ScrollTrigger);
+    let cancelled = false;
+    let revertContext: (() => void) | null = null;
 
-    const ctx = gsap.context(() => {
-      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const initAnimations = async () => {
+      try {
+        // GSAP + ScrollTrigger are loaded on demand (after first paint) so the
+        // public landing page ships less critical JavaScript.
+        const [gsapModule, scrollTriggerModule] = await Promise.all([
+          import("gsap"),
+          import("gsap/ScrollTrigger"),
+        ]);
+        const gsap = gsapModule.default;
+        const ScrollTrigger = scrollTriggerModule.ScrollTrigger;
+        if (cancelled || !root.isConnected) return;
 
-      if (reduceMotion) {
-        gsap.set(
-          [".hero-eyebrow", ".hero-title", ".hero-subtitle", ".hero-actions", ".hero-proof", ".scroll-down", ".feature-card", "[data-reveal]"],
-          { opacity: 1, y: 0, rotateX: 0, clearProps: "transform" }
-        );
-        return;
-      }
+        gsap.registerPlugin(ScrollTrigger);
 
-      // 1. Hero entrance — gsap.set first to prevent FOUC.
-      gsap.set(
-        [".hero-eyebrow", ".hero-title", ".hero-subtitle", ".hero-actions", ".hero-proof", ".scroll-down"],
-        { opacity: 0, y: 30 }
-      );
-      const tl = gsap.timeline({ defaults: { ease: "power3.out" } });
-      tl.to(".hero-eyebrow", { opacity: 1, y: 0, duration: 0.6 })
-        .to(".hero-title", { opacity: 1, y: 0, duration: 0.85 }, "-=0.3")
-        .to(".hero-subtitle", { opacity: 1, y: 0, duration: 0.6 }, "-=0.5")
-        .to(".hero-actions", { opacity: 1, y: 0, duration: 0.5 }, "-=0.3")
-        .to(".hero-proof", { opacity: 1, y: 0, duration: 0.45 }, "-=0.3")
-        .to(".scroll-down", { opacity: 1, y: 0, duration: 0.4 }, "-=0.2");
+        const ctx = gsap.context(() => {
+          const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          if (reduceMotion) return;
 
-      // 2. Mouse parallax on hero depth layers + copy.
-      const hero = root.querySelector<HTMLElement>(".hero");
-      const onPointerMove = (event: PointerEvent) => {
-        if (!hero) return;
-        const rect = hero.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
-        const x = ((event.clientX - rect.left) / rect.width - 0.5) * 2;
-        const y = ((event.clientY - rect.top) / rect.height - 0.5) * 2;
-        gsap.to(".hero-shapes-back", { x: x * 45, y: y * 22, duration: 0.8, ease: "power2.out", overwrite: "auto" });
-        gsap.to(".hero-shapes-mid", { x: x * 22, y: y * 11, duration: 0.8, ease: "power2.out", overwrite: "auto" });
-        gsap.to(".hero-copy", { x: x * 8, y: y * 5, duration: 0.8, ease: "power2.out", overwrite: "auto" });
-      };
-      const onPointerLeave = () => {
-        gsap.to([".hero-shapes-back", ".hero-shapes-mid", ".hero-copy"], {
-          x: 0,
-          y: 0,
-          duration: 0.9,
-          ease: "power2.out",
-          overwrite: "auto",
-        });
-      };
-      if (hero && window.matchMedia("(pointer: fine)").matches) {
-        hero.addEventListener("pointermove", onPointerMove, { passive: true });
-        hero.addEventListener("pointerleave", onPointerLeave);
-      }
-
-      // 3. Scroll-triggered feature cards.
-      gsap.set(".feature-card", { opacity: 0, y: 55, rotateX: 16, transformPerspective: 1000 });
-      ScrollTrigger.batch(".feature-card", {
-        start: "top 82%",
-        once: true,
-        onEnter: (batch) =>
-          gsap.to(batch, {
-            opacity: 1,
-            y: 0,
-            rotateX: 0,
-            duration: 0.8,
-            stagger: 0.1,
-            ease: "power2.out",
-            overwrite: true,
-          }),
-      });
-
-      // 4. Generic reveal blocks (headings, pillars, security list, closing CTA).
-      gsap.utils.toArray<HTMLElement>("[data-reveal]").forEach((el) => {
-        gsap.fromTo(
-          el,
-          { opacity: 0, y: 42 },
-          {
-            opacity: 1,
-            y: 0,
-            duration: 0.85,
-            ease: "power3.out",
-            scrollTrigger: {
-              trigger: el,
-              start: "top 86%",
-              once: true,
-            },
+          // 1. Hero copy is already visible from SSR — only bind pointer parallax
+          //    so deferring GSAP never causes a hide-then-fade-in flicker.
+          const hero = root.querySelector<HTMLElement>(".hero");
+          const onPointerMove = (event: PointerEvent) => {
+            if (!hero) return;
+            const rect = hero.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const x = ((event.clientX - rect.left) / rect.width - 0.5) * 2;
+            const y = ((event.clientY - rect.top) / rect.height - 0.5) * 2;
+            gsap.to(".hero-shapes-back", { x: x * 45, y: y * 22, duration: 0.8, ease: "power2.out", overwrite: "auto" });
+            gsap.to(".hero-shapes-mid", { x: x * 22, y: y * 11, duration: 0.8, ease: "power2.out", overwrite: "auto" });
+            gsap.to(".hero-copy", { x: x * 8, y: y * 5, duration: 0.8, ease: "power2.out", overwrite: "auto" });
+          };
+          const onPointerLeave = () => {
+            gsap.to([".hero-shapes-back", ".hero-shapes-mid", ".hero-copy"], {
+              x: 0,
+              y: 0,
+              duration: 0.9,
+              ease: "power2.out",
+              overwrite: "auto",
+            });
+          };
+          if (hero && window.matchMedia("(pointer: fine)").matches) {
+            hero.addEventListener("pointermove", onPointerMove, { passive: true });
+            hero.addEventListener("pointerleave", onPointerLeave);
           }
-        );
-      });
 
-      // Clean up hero pointer listeners when context reverts.
-      return () => {
-        if (hero) {
-          hero.removeEventListener("pointermove", onPointerMove);
-          hero.removeEventListener("pointerleave", onPointerLeave);
-        }
-      };
-    }, root);
+          // 2. Scroll-triggered feature cards (below the fold).
+          gsap.set(".feature-card", { opacity: 0, y: 55, rotateX: 16, transformPerspective: 1000 });
+          ScrollTrigger.batch(".feature-card", {
+            start: "top 82%",
+            once: true,
+            onEnter: (batch) =>
+              gsap.to(batch, {
+                opacity: 1,
+                y: 0,
+                rotateX: 0,
+                duration: 0.8,
+                stagger: 0.1,
+                ease: "power2.out",
+                overwrite: true,
+              }),
+          });
 
-    return () => ctx.revert();
+          // 3. Generic reveal blocks (headings, pillars, security list, closing CTA).
+          gsap.utils.toArray<HTMLElement>("[data-reveal]").forEach((el) => {
+            gsap.fromTo(
+              el,
+              { opacity: 0, y: 42 },
+              {
+                opacity: 1,
+                y: 0,
+                duration: 0.85,
+                ease: "power3.out",
+                scrollTrigger: {
+                  trigger: el,
+                  start: "top 86%",
+                  once: true,
+                },
+              }
+            );
+          });
+
+          // Clean up hero pointer listeners when context reverts.
+          return () => {
+            if (hero) {
+              hero.removeEventListener("pointermove", onPointerMove);
+              hero.removeEventListener("pointerleave", onPointerLeave);
+            }
+          };
+        }, root);
+
+        revertContext = () => ctx.revert();
+      } catch {
+        // Animation chunk failed to load — page remains fully readable without motion.
+      }
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (h: number) => void;
+    };
+    let idleHandle: number | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const start = () => {
+      idleHandle = null;
+      timer = null;
+      void initAnimations();
+    };
+
+    if (typeof win.requestIdleCallback === "function") {
+      idleHandle = win.requestIdleCallback(start, { timeout: 900 });
+      timer = setTimeout(start, 1200);
+    } else {
+      timer = setTimeout(start, 250);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleHandle !== null) win.cancelIdleCallback?.(idleHandle);
+      if (timer) clearTimeout(timer);
+      revertContext?.();
+    };
   }, []);
 
   return (
@@ -310,8 +334,8 @@ export function LandingPageClient() {
               </h1>
 
               <p className="hero-subtitle mt-6 max-w-xl text-[17px] leading-relaxed text-[#cfd8d2] sm:text-[19px]">
-                Một hệ điều hành duy nhất cho toàn bộ vòng đời tuyển dụng: hồ sơ ứng viên,
-                đơn tuyển, Marketing AI, CSKH đa kênh và phê duyệt con người — từ Việt Nam đến COE/Visa Nhật Bản.
+                Một hệ điều hành duy nhất cho toàn bộ vòng đời tuyển dụng: hồ sơ ứng viên
+                Indonesia, đơn tuyển, Marketing AI, CSKH đa kênh và phê duyệt con người — từ Indonesia đến COE/Visa Nhật Bản.
               </p>
 
               <div className="hero-actions mt-9 flex flex-wrap items-center gap-3">
@@ -364,7 +388,7 @@ export function LandingPageClient() {
                   &ldquo;Halo Kak! Lowongan Kaigo di Tokyo đang mở, syarat JLPT N4...&rdquo;
                 </div>
                 <div className="mt-4 flex items-center justify-between text-[11px] text-[#8fb3aa]">
-                  <span>Dịch Việt ↔ Indonesia tự động</span>
+                  <span>Dịch Indonesia ↔ Việt tự động</span>
                   <span className="rounded-md bg-white/10 px-2 py-0.5 font-mono text-[10px] text-[#cfe0da]">
                     SHA-256
                   </span>

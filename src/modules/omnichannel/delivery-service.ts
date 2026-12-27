@@ -6,6 +6,8 @@ import type { RiskLevel } from "@/modules/ai/risk-guard";
 import { verifyApprovalForDelivery } from "@/modules/approvals/rules";
 import { resolveSocialCredentials } from "@/modules/omnichannel/channel-credentials";
 import { getChannelAdapter } from "@/modules/omnichannel/registry";
+import { sendViaWhatsAppWebBridge } from "@/modules/whatsapp-web/bridge-client";
+import { isWhatsAppWebConversation } from "@/modules/whatsapp-web/protocol";
 
 export class DeliveryServiceError extends Error {
   readonly code: string;
@@ -124,7 +126,7 @@ export async function deliverApprovedMessage(
   // 4. Resolve conversation channel & adapter
   const { data: conv, error: convErr } = await ctx.supabase
     .from("conversations")
-    .select("id, candidate_id, channel_id, external_thread_id")
+    .select("id, candidate_id, channel_id, external_thread_id, metadata")
     .eq("id", revision.conversation_id)
     .eq("record_kind", "thread")
     .maybeSingle();
@@ -159,6 +161,16 @@ export async function deliverApprovedMessage(
       400
     );
   }
+
+  // Self-hosted WhatsApp Web (QR linked-device) threads are explicitly tagged and
+  // dispatched through the local companion bridge (still 100% Approval-First via
+  // the same DB delivery gate & immutable message_delivery_logs row).
+  const isWaWebTransport =
+    channelRow.code === "whatsapp" &&
+    isWhatsAppWebConversation({
+      metadata: conv.metadata,
+      external_thread_id: (conv.external_thread_id as string | null) ?? null,
+    });
 
   // Deterministic default key: calling deliver twice for the same approval/revision
   // must NEVER send the outbound message twice.
@@ -214,6 +226,7 @@ export async function deliverApprovedMessage(
       metadata: {
         approval_id: approval.id,
         channel_code: adapter.code,
+        ...(isWaWebTransport ? { transport: "wa_web" } : {}),
       },
     })
     .select("id")
@@ -276,7 +289,8 @@ export async function deliverApprovedMessage(
     );
   }
 
-  // 5c. Dispatch through Official ChannelAdapter
+  // 5c. Dispatch through Official ChannelAdapter, or the self-hosted WhatsApp Web bridge
+  // for explicit wa_web-tagged threads (never for Official Cloud API threads).
   // Resolve DB-stored (encrypted) account credentials first so Settings-connected accounts work,
   // then fall back to server env vars inside the adapter.
   let resolvedCredentials: {
@@ -285,10 +299,11 @@ export async function deliverApprovedMessage(
     source?: "database" | "env";
   } | null = null;
   if (
-    adapter.code === "whatsapp" ||
-    adapter.code === "messenger" ||
-    adapter.code === "instagram" ||
-    adapter.code === "zalo_oa"
+    !isWaWebTransport &&
+    (adapter.code === "whatsapp" ||
+      adapter.code === "messenger" ||
+      adapter.code === "instagram" ||
+      adapter.code === "zalo_oa")
   ) {
     const creds = await resolveSocialCredentials(adapter.code);
     if (creds) {
@@ -300,20 +315,25 @@ export async function deliverApprovedMessage(
     }
   }
 
-  const dispatch = await adapter.sendApprovedMessage({
-    conversationId: conv.id as string,
-    candidateId: conv.candidate_id as string,
-    messageId: outMsg.id as string,
-    approvalId: approval.id as string,
-    draftRevisionId: revision.id as string,
-    verifiedContentSha256: gate.verifiedContentSha256,
-    channelCode: adapter.code,
-    externalThreadId: conv.external_thread_id as string | null,
-    content: revision.draft_content as string,
-    targetLanguage: revision.target_language as string,
-    idempotencyKey,
-    resolvedCredentials,
-  });
+  const dispatch = isWaWebTransport
+    ? await sendViaWhatsAppWebBridge({
+        externalThreadId: (conv.external_thread_id as string | null) ?? null,
+        content: revision.draft_content as string,
+      })
+    : await adapter.sendApprovedMessage({
+        conversationId: conv.id as string,
+        candidateId: conv.candidate_id as string,
+        messageId: outMsg.id as string,
+        approvalId: approval.id as string,
+        draftRevisionId: revision.id as string,
+        verifiedContentSha256: gate.verifiedContentSha256,
+        channelCode: adapter.code,
+        externalThreadId: conv.external_thread_id as string | null,
+        content: revision.draft_content as string,
+        targetLanguage: revision.target_language as string,
+        idempotencyKey,
+        resolvedCredentials,
+      });
 
   // 5d. Update delivery log & message delivery status (monotonic state machine: queued -> sent -> delivered / failed)
   await admin

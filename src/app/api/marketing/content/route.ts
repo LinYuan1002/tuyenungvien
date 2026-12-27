@@ -16,6 +16,8 @@ const contentRequestSchema = z
     platform: z.enum(["facebook", "instagram", "tiktok"]).default("facebook"),
     tone: z.enum(["friendly", "urgent", "professional"]).default("friendly"),
     extraNotes: z.string().trim().max(1500).optional().nullable(),
+    /** If true, skip AI and build complete content + image/video prompts instantly from templates. */
+    quick: z.boolean().optional(),
   })
   .refine((d) => Boolean(d.jobOrderId || d.customTopic?.trim()), {
     message: "Vui lòng chọn một đơn hàng (Job Order) hoặc nhập chủ đề bài đăng.",
@@ -134,10 +136,19 @@ export async function POST(request: NextRequest) {
         tone: input.tone,
         extraNotes: input.extraNotes,
       },
-      { supabase: ctx.supabase, userId: ctx.user.id }
+      { supabase: ctx.supabase, userId: ctx.user.id },
+      { quick: input.quick === true }
     );
 
-    return NextResponse.json({ ok: true, data: result });
+    return NextResponse.json({
+      ok: true,
+      data: result,
+      meta: {
+        isFallback: Boolean(result.isFallback),
+        fallbackReason: result.fallbackReason ?? null,
+        model: result.model,
+      },
+    });
   } catch (error) {
     if (error instanceof AuthError) return authErrorToResponse(error);
     if (error instanceof GeminiServiceError) {

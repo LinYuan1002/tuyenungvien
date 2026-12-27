@@ -28,8 +28,22 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Warm up the TLS connection to Supabase Auth early for browser-side sign-in.
+  let supabaseOrigin: string | null = null;
+  try {
+    const parsed = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL || "");
+    if (parsed.protocol === "https:") supabaseOrigin = parsed.origin;
+  } catch {
+    supabaseOrigin = null;
+  }
+
   return (
     <html lang="vi" className={`${inter.variable} ${beVietnam.variable}`}>
+      <head>
+        {supabaseOrigin ? (
+          <link rel="preconnect" href={supabaseOrigin} crossOrigin="anonymous" />
+        ) : null}
+      </head>
       <body className="min-h-screen bg-[#f5f1e8] text-slate-900 antialiased">
         {children}
       </body>

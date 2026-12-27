@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { NextResponse } from "next/server";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -48,8 +49,12 @@ export interface AuthenticatedContext {
 /**
  * Strictly requires a verified Supabase Auth session.
  * NEVER falls back to service_role / server_admin.
+ *
+ * Wrapped in React `cache()` so layout + page + nested queries inside the same
+ * Server Component render share ONE getUser()/profiles round-trip. Route handlers
+ * and other non-RSC callers have no React cache dispatcher and execute uncached.
  */
-export async function requireAuth(): Promise<AuthenticatedContext> {
+async function resolveAuthContext(): Promise<AuthenticatedContext> {
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
@@ -125,6 +130,12 @@ export async function requireAuth(): Promise<AuthenticatedContext> {
     role: resolvedRole,
     authMode: "user_rls",
   };
+}
+
+const getCachedAuthContext = cache(resolveAuthContext);
+
+export async function requireAuth(): Promise<AuthenticatedContext> {
+  return getCachedAuthContext();
 }
 
 export async function requirePermission(

@@ -18,6 +18,20 @@ import {
   Activity,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import {
+  getActivityTypeLabel,
+  getApprovalTypeLabel,
+  getContactChannelLabel,
+  getDocumentTypeLabel,
+  getGenderLabel,
+  getJlptLabel,
+  getJlptShortLabel,
+  getLocationStatusLabel,
+  getTokuteiSectorLabel,
+  getTokuteiSectorNameVi,
+  isTokuteiLanguageQualified,
+  shouldShowJapanResidenceFields,
+} from "@/lib/utils/tokutei";
 import type {
   CandidateActivityItem,
   CandidateConversationItem,
@@ -28,14 +42,21 @@ import { EmptyState, StatusBadge } from "@/components/shared/data-states";
 import { CandidateFormModal } from "@/components/candidates/candidate-form-modal";
 
 const DETAIL_TABS = [
-  { id: "overview", label: "Overview", icon: Sparkles },
-  { id: "personal", label: "Personal Information", icon: User },
-  { id: "japanese", label: "Japanese Language", icon: Languages },
-  { id: "experience", label: "Experience", icon: Briefcase },
-  { id: "documents", label: "Documents", icon: FileText },
+  { id: "overview", label: "Tổng quan", icon: Sparkles },
+  { id: "personal", label: "Thông tin cá nhân", icon: User },
+  { id: "japanese", label: "Tiếng Nhật", icon: Languages },
+  { id: "experience", label: "Kinh nghiệm", icon: Briefcase },
+  { id: "documents", label: "Giấy tờ", icon: FileText },
   { id: "applications", label: "Hồ sơ ứng tuyển", icon: Briefcase },
-  { id: "conversations", label: "Conversations", icon: MessageSquare },
-  { id: "activities", label: "Activities", icon: Activity },
+  { id: "conversations", label: "Lịch sử tư vấn", icon: MessageSquare },
+  { id: "activities", label: "Ghi chú & chăm sóc", icon: Activity },
+] as const;
+
+// Contact channels relevant to Indonesian candidates.
+const CONTACT_CHANNEL_OPTIONS = [
+  { value: "whatsapp", label: "WhatsApp" },
+  { value: "messenger", label: "Messenger" },
+  { value: "instagram", label: "Instagram" },
 ] as const;
 
 type TabId = (typeof DETAIL_TABS)[number]["id"];
@@ -60,7 +81,7 @@ export function CandidateDetailClient({
   const [editOpen, setEditOpen] = useState(false);
 
   // Consultation form state
-  const [convChannel, setConvChannel] = useState("phone");
+  const [convChannel, setConvChannel] = useState("whatsapp");
   const [convSender, setConvSender] = useState("Tư vấn viên");
   const [convContent, setConvContent] = useState("");
   const [convBusy, setConvBusy] = useState(false);
@@ -104,7 +125,7 @@ export function CandidateDetailClient({
           ...prev,
         ]);
         setConvContent("");
-        setToast("Đã lưu nội dung trong messages. Tin outbound đang là nháp, chưa được gửi.");
+        setToast("Đã lưu nội dung tư vấn. Tin gửi đi đang là bản nháp, chưa được gửi.");
       }
     } finally {
       setConvBusy(false);
@@ -153,7 +174,7 @@ export function CandidateDetailClient({
             className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:underline"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Quay lại danh sách Candidates
+            Quay lại danh sách ứng viên
           </Link>
           <div className="mt-2 flex flex-wrap items-center gap-2.5">
             <h1 className="text-xl font-bold tracking-tight text-slate-900">
@@ -165,8 +186,13 @@ export function CandidateDetailClient({
             </span>
           </div>
           <p className="mt-0.5 text-xs text-slate-500">
-            {candidate.nationality} · JLPT {candidate.jlpt_level} · Ngành{" "}
-            {candidate.tokutei_sector}
+            {candidate.nationality} ·{" "}
+            {candidate.jlpt_level === "NONE"
+              ? "Chưa có JLPT/JFT"
+              : candidate.jlpt_level === "JFT-Basic"
+                ? "JFT-Basic"
+                : `JLPT ${getJlptShortLabel(candidate.jlpt_level)}`}{" "}
+            · Ngành {getTokuteiSectorNameVi(candidate.tokutei_sector)}
           </p>
         </div>
 
@@ -227,7 +253,7 @@ export function CandidateDetailClient({
           <div className="space-y-6 lg:col-span-2">
             <div className="grid gap-4 sm:grid-cols-3">
               <div className="rounded-xl border border-slate-200 bg-white p-4">
-                <p className="text-xs text-slate-500">Điểm AI Match</p>
+                <p className="text-xs text-slate-500">Điểm phù hợp AI</p>
                 <p className="mt-1.5 text-2xl font-bold text-teal-700">
                   {candidate.ai_match_score !== null
                     ? `${candidate.ai_match_score}%`
@@ -267,7 +293,7 @@ export function CandidateDetailClient({
                   </div>
                   <div>
                     <p className="text-[11px] font-semibold text-teal-700 uppercase">
-                      AI要約 (日本語)
+                      Tóm tắt AI (tiếng Nhật)
                     </p>
                     <p className="mt-1 text-xs text-slate-600">
                       {candidate.ai_summary_ja ?? "—"}
@@ -328,7 +354,7 @@ export function CandidateDetailClient({
                       className="flex items-center justify-between rounded bg-slate-50 px-2.5 py-1.5"
                     >
                       <span className="truncate text-slate-700">
-                        {ap.approval_type}
+                        {getApprovalTypeLabel(ap.approval_type)}
                       </span>
                       <StatusBadge value={ap.status} />
                     </li>
@@ -349,17 +375,35 @@ export function CandidateDetailClient({
           <dl className="mt-4 grid gap-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
             {[
               ["Họ và tên", candidate.full_name],
-              ["Katakana", candidate.full_name_kana ?? "—"],
+              ["Tên Katakana", candidate.full_name_kana ?? "—"],
               ["Mã hồ sơ", candidate.candidate_code ?? "—"],
               ["Quốc gia", candidate.nationality],
               ["Ngày sinh", candidate.date_of_birth ?? "—"],
-              ["Giới tính", candidate.gender ?? "—"],
+              ["Giới tính", getGenderLabel(candidate.gender)],
               ["Email", candidate.email ?? "—"],
               ["Điện thoại", candidate.phone ?? "—"],
-              ["Tình trạng cư trú", candidate.location_status],
-              ["Tỉnh hiện tại", candidate.current_prefecture ?? "—"],
-              ["Loại Visa", candidate.visa_type ?? "—"],
-              ["Hạn Visa", candidate.visa_expires_at ?? "—"],
+              ["Tình trạng cư trú", getLocationStatusLabel(candidate.location_status)],
+              [
+                "Tỉnh hiện tại",
+                candidate.current_prefecture ??
+                  (shouldShowJapanResidenceFields(candidate.location_status)
+                    ? "—"
+                    : "Chưa sang Nhật"),
+              ],
+              [
+                "Loại Visa",
+                candidate.visa_type ??
+                  (shouldShowJapanResidenceFields(candidate.location_status)
+                    ? "—"
+                    : "Chưa sang Nhật"),
+              ],
+              [
+                "Hạn Visa",
+                candidate.visa_expires_at ??
+                  (shouldShowJapanResidenceFields(candidate.location_status)
+                    ? "—"
+                    : "Chưa sang Nhật"),
+              ],
             ].map(([label, value]) => (
               <div
                 key={label}
@@ -383,17 +427,17 @@ export function CandidateDetailClient({
           </h2>
           <div className="mt-4 grid gap-4 sm:grid-cols-3">
             <div className="rounded-lg border border-teal-200 bg-teal-50/60 p-4">
-              <p className="text-xs text-teal-800">Chứng chỉ hiện tại</p>
+              <p className="text-xs text-teal-800">
+                {getJlptLabel(candidate.jlpt_level)}
+              </p>
               <p className="mt-1 text-2xl font-bold text-teal-900">
-                {candidate.jlpt_level}
+                {getJlptShortLabel(candidate.jlpt_level)}
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
               <p className="text-xs text-slate-500">Điều kiện Tokutei tối thiểu</p>
               <p className="mt-1 text-sm font-semibold text-slate-900">
-                {["N1", "N2", "N3", "N4", "JFT-Basic"].includes(
-                  candidate.jlpt_level
-                )
+                {isTokuteiLanguageQualified(candidate.jlpt_level)
                   ? "Đạt chuẩn ngôn ngữ (≥ N4 / JFT-Basic)"
                   : "Chưa đạt chuẩn tối thiểu"}
               </p>
@@ -401,7 +445,7 @@ export function CandidateDetailClient({
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
               <p className="text-xs text-slate-500">Kênh tiếp nhận</p>
               <p className="mt-1 text-sm font-semibold text-slate-900">
-                {candidate.source_channel}
+                {getContactChannelLabel(candidate.source_channel)}
               </p>
             </div>
           </div>
@@ -418,7 +462,7 @@ export function CandidateDetailClient({
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
               <p className="text-slate-500">Ngành Tokutei đăng ký</p>
               <p className="mt-1 text-sm font-semibold text-slate-900">
-                {candidate.tokutei_sector}
+                {getTokuteiSectorLabel(candidate.tokutei_sector)}
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
@@ -445,7 +489,7 @@ export function CandidateDetailClient({
       {activeTab === "documents" && (
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <h2 className="text-sm font-semibold text-slate-900">
-            Hồ sơ giấy tờ (Private Storage)
+            Hồ sơ &amp; giấy tờ đính kèm
           </h2>
           {initialData.documents.length === 0 ? (
             <div className="mt-4">
@@ -460,7 +504,7 @@ export function CandidateDetailClient({
                 <thead className="bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
                   <tr>
                     <th className="px-4 py-2.5">Loại giấy tờ</th>
-                    <th className="px-4 py-2.5">Tên file</th>
+                    <th className="px-4 py-2.5">Tên tệp</th>
                     <th className="px-4 py-2.5">Hạn hiệu lực</th>
                     <th className="px-4 py-2.5">Xác minh</th>
                   </tr>
@@ -469,7 +513,7 @@ export function CandidateDetailClient({
                   {initialData.documents.map((doc) => (
                     <tr key={doc.id}>
                       <td className="px-4 py-3 font-medium text-slate-800">
-                        {doc.doc_type}
+                        {getDocumentTypeLabel(doc.doc_type)}
                       </td>
                       <td className="px-4 py-3 font-mono text-[11px] text-slate-600">
                         {doc.file_name}
@@ -496,13 +540,13 @@ export function CandidateDetailClient({
       {activeTab === "applications" && (
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <h2 className="text-sm font-semibold text-slate-900">
-            Hồ sơ ứng tuyển theo đơn tuyển (Applications)
+            Hồ sơ ứng tuyển theo đơn tuyển
           </h2>
           {initialData.applications.length === 0 ? (
             <div className="mt-4">
               <EmptyState
                 title="Chưa ghép đơn tuyển nào"
-                description="Ứng viên này chưa được gắn với đơn tuyển (job_orders) nào."
+                description="Ứng viên này chưa được gắn với đơn tuyển nào."
               />
             </div>
           ) : (
@@ -512,7 +556,7 @@ export function CandidateDetailClient({
                   <tr>
                     <th className="px-4 py-2.5">Đơn tuyển</th>
                     <th className="px-4 py-2.5">Giai đoạn</th>
-                    <th className="px-4 py-2.5">AI Match</th>
+                    <th className="px-4 py-2.5">Độ phù hợp AI</th>
                     <th className="px-4 py-2.5">Phỏng vấn</th>
                     <th className="px-4 py-2.5">Naitei</th>
                   </tr>
@@ -575,12 +619,11 @@ export function CandidateDetailClient({
                 onChange={(e) => setConvChannel(e.target.value)}
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-800"
               >
-                <option value="phone">Điện thoại</option>
-                <option value="zalo">Zalo</option>
-                <option value="line">LINE</option>
-                <option value="facebook">Facebook</option>
-                <option value="email">Email</option>
-                <option value="internal">Nội bộ</option>
+                {CONTACT_CHANNEL_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
@@ -625,7 +668,7 @@ export function CandidateDetailClient({
               <div className="mt-4">
                 <EmptyState
                   title="Chưa có lịch sử tư vấn"
-                  description="Thêm ghi nhận cuộc gọi, tin nhắn Zalo/LINE ở khung bên trái để lưu vào Supabase."
+                  description="Thêm ghi nhận trao đổi qua WhatsApp, Messenger hoặc Instagram ở khung bên trái để lưu vào Supabase."
                 />
               </div>
             ) : (
@@ -638,8 +681,8 @@ export function CandidateDetailClient({
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-slate-900">
                         {item.sender_name ?? "Hệ thống"}{" "}
-                        <span className="ml-1 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-medium text-teal-700 uppercase">
-                          {item.channel}
+                        <span className="ml-1 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-medium text-teal-700">
+                          {getContactChannelLabel(item.channel)}
                         </span>
                       </span>
                       <span className="text-[11px] text-slate-400">
@@ -675,7 +718,7 @@ export function CandidateDetailClient({
             className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 text-xs"
           >
             <h2 className="text-sm font-semibold text-slate-900">
-              Thêm Ghi chú / Lịch chăm sóc
+              Thêm ghi chú / lịch chăm sóc
             </h2>
             <div>
               <label className="mb-1 block font-medium text-slate-700">
@@ -688,7 +731,7 @@ export function CandidateDetailClient({
                 }
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-800"
               >
-                <option value="follow_up">Lịch chăm sóc (Follow-up)</option>
+                <option value="follow_up">Lịch chăm sóc</option>
                 <option value="note">Ghi chú hồ sơ</option>
                 <option value="call">Ghi nhận cuộc gọi</option>
               </select>
@@ -737,7 +780,7 @@ export function CandidateDetailClient({
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 font-semibold text-white hover:bg-teal-700 disabled:opacity-60"
             >
               <CalendarClock className="h-3.5 w-3.5" />
-              Lưu vào Activities
+              Lưu hoạt động
             </button>
           </form>
 
@@ -749,7 +792,7 @@ export function CandidateDetailClient({
               <div className="mt-4">
                 <EmptyState
                   title="Chưa có hoạt động nào"
-                  description="Ghi chú nội bộ, lịch chăm sóc và các thay đổi pipeline sẽ được ghi lại tại đây."
+                  description="Ghi chú nội bộ, lịch chăm sóc và các thay đổi trạng thái tuyển dụng sẽ được ghi lại tại đây."
                 />
               </div>
             ) : (
@@ -762,8 +805,8 @@ export function CandidateDetailClient({
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-slate-900">
                         {item.title}
-                        <span className="ml-2 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 uppercase">
-                          {item.activity_type}
+                        <span className="ml-2 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                          {getActivityTypeLabel(item.activity_type)}
                         </span>
                       </span>
                       <span className="text-[11px] text-slate-400">

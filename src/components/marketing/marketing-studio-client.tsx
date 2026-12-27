@@ -18,9 +18,23 @@ import {
   Search,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
+  Zap,
+  RefreshCw,
+  Settings,
 } from "lucide-react";
 import type { JobOrderRow } from "@/lib/dashboard/queries";
 import { TOKUTEI_SECTORS } from "@/lib/utils/tokutei";
+import {
+  buildLocalMarketingContent,
+  LOCAL_FALLBACK_MODEL,
+  LOCAL_QUICK_MODEL,
+} from "@/modules/marketing/fallback";
+import type {
+  GeneratedMarketingContent,
+  MarketingContentRequest,
+  MarketingJobContext,
+} from "@/modules/marketing/prompts";
 
 export interface MarketingLogItem {
   id: string;
@@ -37,6 +51,8 @@ interface MarketingStudioClientProps {
   jobOrders: JobOrderRow[];
   integrations: {
     gemini: boolean;
+    geminiUserKeyCount?: number;
+    geminiHasSystemKey?: boolean;
     n8n: boolean;
     facebook: boolean;
     instagram: boolean;
@@ -44,6 +60,12 @@ interface MarketingStudioClientProps {
   canGenerate: boolean;
   canPublish: boolean;
   initialLogs: MarketingLogItem[];
+}
+
+interface ContentMeta {
+  model: string;
+  isFallback: boolean;
+  fallbackReason: string | null;
 }
 
 interface StoryboardScene {
@@ -68,6 +90,47 @@ function getJobLabel(job: JobOrderRow): string {
       ? job.requirements_json.sub_sector
       : null;
   return sub || SECTOR_MAP.get(job.tokutei_sector) || job.title;
+}
+
+function toMarketingJobContext(job: JobOrderRow | null): MarketingJobContext | null {
+  if (!job) return null;
+  const req =
+    job.requirements_json && typeof job.requirements_json === "object"
+      ? job.requirements_json
+      : {};
+  const rawGender = req.preferred_gender;
+  const preferred_gender: "any" | "male" | "female" =
+    rawGender === "male" || rawGender === "female" || rawGender === "any"
+      ? rawGender
+      : "any";
+
+  return {
+    order_code: job.order_code,
+    title: job.title,
+    tokutei_sector: job.tokutei_sector,
+    sub_sector: typeof req.sub_sector === "string" ? req.sub_sector : null,
+    prefecture: job.prefecture,
+    city: job.city,
+    required_jlpt: job.required_jlpt,
+    accept_jft_basic: Boolean(req.accept_jft_basic),
+    preferred_gender,
+    headcount: Number(job.headcount),
+    base_salary_jpy:
+      typeof job.base_salary_jpy === "number" ? job.base_salary_jpy : null,
+    housing_support: Boolean(job.housing_support),
+    order_type: typeof req.order_type === "string" ? req.order_type : null,
+    target_nationality:
+      typeof req.target_nationality === "string"
+        ? req.target_nationality
+        : null,
+    deadline_at: job.deadline_at,
+  };
+}
+
+function formatSalaryHint(jpy: number | null): string {
+  return typeof jpy === "number" && Number.isFinite(jpy) && jpy > 0
+    ? `¥${Math.round(jpy).toLocaleString("en-US")}/tháng`
+    : "Tư vấn theo thông báo doanh nghiệp";
 }
 
 export function MarketingStudioClient({
@@ -100,7 +163,9 @@ export function MarketingStudioClient({
 
   // Content state
   const [generatingContent, setGeneratingContent] = useState(false);
+  const [generatingQuick, setGeneratingQuick] = useState(false);
   const [contentError, setContentError] = useState<string | null>(null);
+  const [contentMeta, setContentMeta] = useState<ContentMeta | null>(null);
   const [headline, setHeadline] = useState("");
   const [caption, setCaption] = useState("");
   const [hashtagsText, setHashtagsText] = useState("");
@@ -174,8 +239,59 @@ export function MarketingStudioClient({
     );
   }
 
-  async function handleGenerateContent() {
-    setGeneratingContent(true);
+  function buildLocalRequest(): MarketingContentRequest {
+    return {
+      jobOrder: sourceMode === "job" ? toMarketingJobContext(selectedJob) : null,
+      customTopic: sourceMode === "custom" ? customTopic.trim() || null : null,
+      language,
+      platform,
+      tone,
+      extraNotes: extraNotes.trim() || null,
+    };
+  }
+
+  function applyGeneratedContent(data: GeneratedMarketingContent) {
+    setHeadline(data.headline);
+    setCaption(
+      data.callToAction && !data.caption.includes(data.callToAction)
+        ? `${data.caption}\n\n${data.callToAction}`
+        : data.caption
+    );
+    setHashtagsText(data.hashtags.join(" "));
+    setVietnameseSummary(data.vietnameseSummary);
+    setImagePrompt(data.imagePrompt);
+    setVideoPrompt(data.videoPrompt);
+    setStoryboard(Array.isArray(data.storyboard) ? data.storyboard : []);
+    setContentMeta({
+      model: data.model,
+      isFallback:
+        Boolean(data.isFallback) || data.model === LOCAL_FALLBACK_MODEL,
+      fallbackReason: data.fallbackReason ?? null,
+    });
+    setActiveTab("content");
+  }
+
+  function applyLocalFallback(reason: string | null, quick: boolean) {
+    const local = buildLocalMarketingContent(buildLocalRequest(), {
+      model: quick ? LOCAL_QUICK_MODEL : LOCAL_FALLBACK_MODEL,
+      isFallback: !quick,
+      reason: quick ? null : reason,
+    });
+    applyGeneratedContent(local);
+  }
+
+  async function requestContent(quick: boolean) {
+    if (sourceMode === "job" && !selectedJob) {
+      setContentError("Vui lòng chọn một đơn hàng tuyển dụng ở cột trái.");
+      return;
+    }
+    if (sourceMode === "custom" && !customTopic.trim()) {
+      setContentError("Vui lòng nhập chủ đề bài đăng ở cột trái.");
+      return;
+    }
+
+    if (quick) setGeneratingQuick(true);
+    else setGeneratingContent(true);
     setContentError(null);
     setPublishResults(null);
     setApprovedChecked(false);
@@ -186,27 +302,19 @@ export function MarketingStudioClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           jobOrderId: sourceMode === "job" ? selectedJobId || null : null,
-          customTopic: sourceMode === "custom" ? customTopic : null,
+          customTopic: sourceMode === "custom" ? customTopic.trim() : null,
           language,
           platform,
           tone,
           extraNotes: extraNotes.trim() || null,
+          quick,
         }),
       });
 
       const rawText = await res.text();
       let json: {
         ok?: boolean;
-        data?: {
-          headline: string;
-          caption: string;
-          hashtags: string[];
-          callToAction: string;
-          vietnameseSummary: string;
-          imagePrompt: string;
-          videoPrompt: string;
-          storyboard: StoryboardScene[];
-        };
+        data?: GeneratedMarketingContent;
         error?: { message?: string; hint?: string };
       } | null = null;
       try {
@@ -215,51 +323,44 @@ export function MarketingStudioClient({
         json = null;
       }
 
-      if (!res.ok || !json?.ok || !json?.data) {
-        if (!json) {
-          setContentError(
-            res.status === 504
-              ? "Máy chủ tạo nội dung quá thời gian (HTTP 504 Timeout). Vui lòng thử lại."
-              : `Máy chủ trả về lỗi HTTP ${res.status}.`
-          );
-          return;
-        }
-        const detail = [json.error?.message, json.error?.hint]
-          .filter(Boolean)
-          .join(" — ");
-        setContentError(detail || `Không thể tạo nội dung lúc này (HTTP ${res.status}).`);
+      if (res.ok && json?.ok && json.data) {
+        applyGeneratedContent(json.data);
         return;
       }
 
-      setHeadline(json.data.headline);
-      setCaption(
-        json.data.callToAction &&
-          !json.data.caption.includes(json.data.callToAction)
-          ? `${json.data.caption}\n\n${json.data.callToAction}`
-          : json.data.caption
-      );
-      setHashtagsText(json.data.hashtags.join(" "));
-      setVietnameseSummary(json.data.vietnameseSummary);
-      setImagePrompt(json.data.imagePrompt);
-      setVideoPrompt(json.data.videoPrompt);
-      setStoryboard(json.data.storyboard ?? []);
-      setActiveTab("content");
+      const apiDetail = json?.error
+        ? [json.error.message, json.error.hint].filter(Boolean).join(" — ")
+        : res.status === 504
+          ? "Máy chủ tạo nội dung quá thời gian (HTTP 504 Timeout)."
+          : `Máy chủ trả về lỗi HTTP ${res.status}.`;
+
+      // Never block prompt creation: build a complete local draft with job details immediately.
+      applyLocalFallback(apiDetail, quick);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "";
-      setContentError(
-        msg
-          ? `Lỗi kết nối khi gọi Gemini tạo nội dung: ${msg}`
-          : "Lỗi kết nối khi gọi Gemini tạo nội dung."
-      );
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : "Lỗi kết nối máy chủ.";
+      applyLocalFallback(`Lỗi kết nối API: ${msg}`, quick);
     } finally {
       setGeneratingContent(false);
+      setGeneratingQuick(false);
     }
   }
 
   async function handleGenerateImage() {
-    if (!imagePrompt.trim()) {
-      setImageError("Vui lòng nhập mô tả ảnh hoặc bấm Tạo Content AI trước.");
-      return;
+    let promptToUse = imagePrompt.trim();
+    if (!promptToUse) {
+      if (sourceMode === "job" && !selectedJob) {
+        setImageError("Vui lòng chọn đơn hàng hoặc nhập mô tả ảnh trước khi tạo.");
+        return;
+      }
+      if (sourceMode === "custom" && !customTopic.trim()) {
+        setImageError("Vui lòng nhập mô tả ảnh hoặc chủ đề bài đăng trước khi tạo.");
+        return;
+      }
+      promptToUse = buildLocalMarketingContent(buildLocalRequest()).imagePrompt;
+      setImagePrompt(promptToUse);
     }
     setGeneratingImage(true);
     setImageError(null);
@@ -269,7 +370,7 @@ export function MarketingStudioClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          prompt: imagePrompt.trim(),
+          prompt: promptToUse,
           aspectRatio: imageAspectRatio,
         }),
       });
@@ -317,9 +418,18 @@ export function MarketingStudioClient({
   }
 
   async function handleStartVideo() {
-    if (!videoPrompt.trim()) {
-      setVideoError("Vui lòng nhập mô tả video hoặc bấm Tạo Content AI trước.");
-      return;
+    let promptToUse = videoPrompt.trim();
+    if (!promptToUse) {
+      if (sourceMode === "job" && !selectedJob) {
+        setVideoError("Vui lòng chọn đơn hàng hoặc nhập mô tả video trước khi tạo.");
+        return;
+      }
+      if (sourceMode === "custom" && !customTopic.trim()) {
+        setVideoError("Vui lòng nhập mô tả video hoặc chủ đề bài đăng trước khi tạo.");
+        return;
+      }
+      promptToUse = buildLocalMarketingContent(buildLocalRequest()).videoPrompt;
+      setVideoPrompt(promptToUse);
     }
 
     if (pollTimerRef.current) {
@@ -336,23 +446,31 @@ export function MarketingStudioClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          prompt: videoPrompt.trim(),
+          prompt: promptToUse,
           aspectRatio: videoAspectRatio,
           durationSeconds: videoDuration,
         }),
       });
 
-      const json = (await res.json()) as {
-        ok: boolean;
+      const rawVideoText = await res.text();
+      let json: {
+        ok?: boolean;
         data?: { interactionId: string; status: string };
         error?: { message?: string; hint?: string };
-      };
+      } | null = null;
+      try {
+        json = JSON.parse(rawVideoText);
+      } catch {
+        json = null;
+      }
 
-      if (!res.ok || !json.ok || !json.data?.interactionId) {
+      if (!res.ok || !json?.ok || !json.data?.interactionId) {
         setVideoStatus(null);
-        const detail = [json.error?.message, json.error?.hint]
-          .filter(Boolean)
-          .join(" — ");
+        const detail = json?.error
+          ? [json.error.message, json.error.hint].filter(Boolean).join(" — ")
+          : res.status === 504
+            ? "Máy chủ render video quá thời gian (HTTP 504). Hãy dùng Copy Prompt → Mở Google Flow."
+            : `Máy chủ trả về lỗi HTTP ${res.status}.`;
         setVideoError(detail || "Không thể khởi chạy tạo video AI.");
         return;
       }
@@ -432,6 +550,23 @@ export function MarketingStudioClient({
     await navigator.clipboard.writeText(text);
     setCopiedPromptType(type);
     setTimeout(() => setCopiedPromptType(null), 2000);
+  }
+
+  function handleRefillLocalPrompts() {
+    if (sourceMode === "job" && !selectedJob) {
+      setContentError("Vui lòng chọn một đơn hàng tuyển dụng ở cột trái.");
+      return;
+    }
+    if (sourceMode === "custom" && !customTopic.trim()) {
+      setContentError("Vui lòng nhập chủ đề bài đăng ở cột trái.");
+      return;
+    }
+    const local = buildLocalMarketingContent(buildLocalRequest());
+    setImagePrompt(local.imagePrompt);
+    setVideoPrompt(local.videoPrompt);
+    setStoryboard(local.storyboard);
+    setImageError(null);
+    setVideoError(null);
   }
 
   function handleLocalImageUpload(event: React.ChangeEvent<HTMLInputElement>) {
@@ -539,7 +674,11 @@ export function MarketingStudioClient({
           {
             name: "Gemini AI (Content/Ảnh/Video)",
             ok: integrations.gemini,
-            hint: integrations.gemini ? "Sẵn sàng" : "Thiếu GEMINI_API_KEY",
+            hint: integrations.gemini
+              ? integrations.geminiUserKeyCount && integrations.geminiUserKeyCount > 0
+                ? `Sẵn sàng · ${integrations.geminiUserKeyCount} key cá nhân`
+                : "Sẵn sàng · key hệ thống"
+              : "Chưa có key hợp lệ — vẫn tạo prompt Offline được",
           },
           {
             name: "n8n Social Webhook",
@@ -629,24 +768,50 @@ export function MarketingStudioClient({
                 />
               </div>
 
-              <select
-                value={selectedJobId}
-                onChange={(e) => setSelectedJobId(e.target.value)}
-                size={6}
+              <div
+                role="listbox"
                 aria-label="Chọn đơn hàng tuyển dụng"
-                className="w-full rounded-lg border border-slate-200 bg-slate-50/50 p-1.5 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/50 p-1.5"
               >
-                {filteredJobs.map((job) => (
-                  <option
-                    key={job.id}
-                    value={job.id}
-                    className="rounded px-2 py-1.5"
-                  >
-                    {job.order_code} · {getJobLabel(job)} ({job.prefecture} ·{" "}
-                    {job.headcount} người)
-                  </option>
-                ))}
-              </select>
+                {filteredJobs.length === 0 ? (
+                  <p className="px-2 py-5 text-center text-[11px] text-slate-400">
+                    Không tìm thấy đơn hàng phù hợp.
+                  </p>
+                ) : (
+                  filteredJobs.map((job) => {
+                    const active = job.id === selectedJobId;
+                    return (
+                      <button
+                        key={job.id}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onClick={() => setSelectedJobId(job.id)}
+                        className={`block w-full rounded-md px-2.5 py-2 text-left text-[11px] transition ${
+                          active
+                            ? "bg-teal-600 text-white shadow-xs"
+                            : "text-slate-700 hover:bg-white hover:shadow-2xs"
+                        }`}
+                      >
+                        <span className="block font-mono text-[10px] font-semibold opacity-90">
+                          {job.order_code}
+                        </span>
+                        <span className="mt-0.5 block truncate font-semibold">
+                          {getJobLabel(job)}
+                        </span>
+                        <span
+                          className={`mt-0.5 block text-[10px] ${
+                            active ? "text-teal-50" : "text-slate-500"
+                          }`}
+                        >
+                          {job.prefecture} · {job.headcount} người ·{" "}
+                          {job.required_jlpt}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
 
               {selectedJob && (
                 <div className="rounded-lg border border-teal-100 bg-teal-50/60 p-3 text-[11px] text-slate-700">
@@ -657,6 +822,13 @@ export function MarketingStudioClient({
                     Tỉnh: <strong>{selectedJob.prefecture}</strong> · SL:{" "}
                     <strong>{selectedJob.headcount} người</strong> · Tiếng Nhật:{" "}
                     <strong>{selectedJob.required_jlpt}</strong>
+                  </p>
+                  <p className="mt-0.5 text-slate-600">
+                    Lương: <strong>{formatSalaryHint(selectedJob.base_salary_jpy)}</strong>{" "}
+                    · Nhà ở:{" "}
+                    <strong>
+                      {selectedJob.housing_support ? "Có hỗ trợ" : "Theo thỏa thuận"}
+                    </strong>
                   </p>
                 </div>
               )}
@@ -692,6 +864,9 @@ export function MarketingStudioClient({
                 <option value="vi">Tiếng Việt (VI)</option>
                 <option value="ja">日本語 (JA)</option>
               </select>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Hiện chỉ tuyển ứng viên Indonesia — mặc định dùng Bahasa Indonesia (ID).
+              </p>
             </div>
 
             <div>
@@ -740,10 +915,15 @@ export function MarketingStudioClient({
             <input
               type="text"
               value={extraNotes}
+              maxLength={1500}
               onChange={(e) => setExtraNotes(e.target.value)}
-              placeholder="VD: Phỏng vấn online tuần tới, inbox WhatsApp..."
+              placeholder="VD: Hotline/Zalo 090..., phỏng vấn online tuần tới, inbox WhatsApp..."
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:outline-none"
             />
+            <p className="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+              <span>Số điện thoại / hotline / WhatsApp / Zalo được giữ nguyên trong bài viết và prompt ảnh.</span>
+              <span className="shrink-0 font-mono">{extraNotes.length}/1500</span>
+            </p>
           </div>
 
           {contentError && (
@@ -752,24 +932,81 @@ export function MarketingStudioClient({
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={!canGenerate || generatingContent}
-            onClick={handleGenerateContent}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-teal-700 disabled:opacity-50"
-          >
-            {generatingContent ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Gemini đang viết bài &amp; kịch bản...
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-4 w-4" />
-                Tạo Content + Prompt Ảnh/Video
-              </>
-            )}
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              disabled={!canGenerate || generatingContent || generatingQuick}
+              onClick={() => void requestContent(false)}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-teal-700 disabled:opacity-50"
+            >
+              {generatingContent ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Gemini đang viết bài &amp; kịch bản...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-4 w-4" />
+                  Tạo Content + Prompt bằng Gemini AI
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={!canGenerate || generatingContent || generatingQuick}
+              onClick={() => void requestContent(true)}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50/60 px-4 py-2.5 text-xs font-semibold text-teal-800 transition hover:bg-teal-100 disabled:opacity-50"
+            >
+              {generatingQuick ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Đang tạo nhanh Offline...
+                </>
+              ) : (
+                <>
+                  <Zap className="h-3.5 w-3.5" />
+                  Tạo nhanh Offline (không cần AI)
+                </>
+              )}
+            </button>
+          </div>
+
+          <p className="text-[11px] leading-relaxed text-slate-500">
+            <strong className="text-slate-700">Tạo nhanh Offline</strong> luôn trả về đủ bài viết + prompt ảnh + prompt video + storyboard từ dữ liệu đơn hàng, kể cả khi Gemini hết quota hoặc lỗi key.
+          </p>
+
+          {contentMeta?.isFallback && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+              <p className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                Đã tạo bằng mẫu dự phòng Offline
+              </p>
+              <p className="mt-1 leading-relaxed">
+                Gemini chưa phản hồi được
+                {contentMeta.fallbackReason ? `: ${contentMeta.fallbackReason}` : "."}{" "}
+                Nội dung và prompt bên phải vẫn dùng được ngay.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={generatingContent || generatingQuick}
+                  onClick={() => void requestContent(false)}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-1 font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Thử lại Gemini
+                </button>
+                <a
+                  href="/settings"
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-1 font-medium text-amber-900 hover:bg-amber-100"
+                >
+                  <Settings className="h-3 w-3" />
+                  Cài key AI
+                </a>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Right: 3-Tab Creative Studio + Approval Publish Bar */}
@@ -784,6 +1021,12 @@ export function MarketingStudioClient({
               ].map((tab) => {
                 const Icon = tab.icon;
                 const active = activeTab === tab.key;
+                const ready =
+                  tab.key === "image"
+                    ? Boolean(imagePrompt.trim())
+                    : tab.key === "video"
+                      ? Boolean(videoPrompt.trim())
+                      : Boolean(caption.trim());
                 return (
                   <button
                     key={tab.key}
@@ -799,6 +1042,15 @@ export function MarketingStudioClient({
                   >
                     <Icon className="h-3.5 w-3.5" />
                     {tab.label}
+                    {ready && (
+                      <span
+                        aria-label="Đã có nội dung"
+                        title="Đã có nội dung"
+                        className={`ml-0.5 h-1.5 w-1.5 rounded-full ${
+                          active ? "bg-teal-600" : "bg-teal-400"
+                        }`}
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -808,6 +1060,44 @@ export function MarketingStudioClient({
             <div className="p-5">
               {activeTab === "content" && (
                 <div className="space-y-4">
+                  {contentMeta && (
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                        contentMeta.isFallback
+                          ? "border-amber-200 bg-amber-50 text-amber-900"
+                          : "border-teal-100 bg-teal-50/60 text-teal-800"
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        {contentMeta.isFallback ? (
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        {contentMeta.isFallback
+                          ? "Đã tạo bằng mẫu dự phòng Offline (Gemini chưa phản hồi) — vẫn đủ prompt ảnh/video, hãy kiểm duyệt trước khi đăng."
+                          : contentMeta.model === LOCAL_QUICK_MODEL
+                            ? "Đã tạo nhanh Offline từ dữ liệu đơn hàng (không gọi AI)."
+                            : `Đã tạo bằng AI (${contentMeta.model}).`}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("image")}
+                          className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          {imagePrompt.trim() ? "Prompt ảnh ✓" : "Prompt ảnh"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("video")}
+                          className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          {videoPrompt.trim() ? "Prompt video ✓" : "Prompt video"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between">
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
                       <Globe className="h-3.5 w-3.5 text-teal-600" />
@@ -844,7 +1134,7 @@ export function MarketingStudioClient({
                         setHeadline(e.target.value);
                         setApprovedChecked(false);
                       }}
-                      placeholder="Bấm 'Tạo Content' ở cột trái hoặc tự nhập tiêu đề..."
+                      placeholder="Bấm 'Tạo Content' hoặc 'Tạo nhanh Offline' ở cột trái, hoặc tự nhập tiêu đề..."
                       className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-900 focus:border-teal-500 focus:outline-none"
                     />
                   </div>
@@ -895,14 +1185,27 @@ export function MarketingStudioClient({
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div className="sm:col-span-2">
-                      <label className="mb-1 block text-xs font-medium text-slate-700">
-                        Prompt tạo ảnh (Gemini Nano Banana 2.1)
-                      </label>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Prompt tạo ảnh (Gemini Nano Banana 2.1){" "}
+                          <span className="font-mono text-[10px] font-normal text-slate-400">
+                            {imagePrompt.length}/1500
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleRefillLocalPrompts}
+                          className="text-[10px] font-semibold text-teal-700 hover:underline"
+                        >
+                          Tạo lại prompt Offline từ đơn hàng
+                        </button>
+                      </div>
                       <textarea
                         rows={3}
+                        maxLength={1500}
                         value={imagePrompt}
                         onChange={(e) => setImagePrompt(e.target.value)}
-                        placeholder="Mô tả ảnh tuyển dụng (tự điền khi bạn bấm Tạo Content ở cột trái)..."
+                        placeholder="Mô tả ảnh tuyển dụng (tự điền khi bấm Tạo Content hoặc Tạo nhanh Offline ở cột trái)..."
                         className="w-full rounded-lg border border-slate-200 p-2.5 text-xs text-slate-900 focus:border-teal-500 focus:outline-none"
                       />
                     </div>
@@ -1028,8 +1331,8 @@ export function MarketingStudioClient({
                         Chưa có ảnh nào được tạo
                       </p>
                       <p className="mt-0.5 text-[11px] text-slate-400">
-                        Bấm &quot;Tạo Content&quot; để AI tự gợi ý prompt, sau đó
-                        nhấn &quot;Tạo Ảnh AI&quot;.
+                        Bấm &quot;Tạo Content&quot; hoặc &quot;Tạo nhanh Offline&quot; để
+                        tự điền prompt ảnh theo đơn hàng, sau đó nhấn &quot;Tạo Ảnh AI&quot;.
                       </p>
                     </div>
                   )}
@@ -1040,11 +1343,24 @@ export function MarketingStudioClient({
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div className="sm:col-span-2">
-                      <label className="mb-1 block text-xs font-medium text-slate-700">
-                        Prompt tạo Video (Gemini Omni 1.2 Flash)
-                      </label>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Prompt tạo Video (Gemini Omni 1.2 Flash){" "}
+                          <span className="font-mono text-[10px] font-normal text-slate-400">
+                            {videoPrompt.length}/1500
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleRefillLocalPrompts}
+                          className="text-[10px] font-semibold text-teal-700 hover:underline"
+                        >
+                          Tạo lại prompt Offline từ đơn hàng
+                        </button>
+                      </div>
                       <textarea
                         rows={3}
+                        maxLength={1500}
                         value={videoPrompt}
                         onChange={(e) => setVideoPrompt(e.target.value)}
                         placeholder="Mô tả cảnh quay video tuyển dụng 8-10 giây..."

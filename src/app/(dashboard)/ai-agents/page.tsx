@@ -10,7 +10,7 @@ export default function AiAgentsPage() {
     <div className="space-y-6">
       <PageHeader
         title="AI Agents — Communication AI"
-        description="Tư vấn ứng viên Tokutei đa ngôn ngữ (Việt · Nhật · Indonesia) dựa trên Knowledge Base, có cơ chế chuyển người thật, tiếp quản hội thoại và đánh giá chất lượng."
+        description="Tư vấn ứng viên Tokutei Indonesia đa ngôn ngữ (Bahasa Indonesia · English · Nhật · Việt) dựa trên Knowledge Base, có cơ chế chuyển người thật, tiếp quản hội thoại và đánh giá chất lượng."
       />
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">

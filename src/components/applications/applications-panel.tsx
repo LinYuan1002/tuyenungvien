@@ -29,6 +29,7 @@ type ApplicationsState =
 
 interface ApplicationsPanelProps {
   initialQuery?: string;
+  initialItems?: ApplicationRow[];
   refreshNonce?: number;
   onCountChange?: (count: number) => void;
   onSwitchToCandidates?: () => void;
@@ -55,13 +56,20 @@ function matchScoreClass(score: number): string {
 
 export function ApplicationsPanel({
   initialQuery = "",
+  initialItems,
   refreshNonce = 0,
   onCountChange,
   onSwitchToCandidates,
 }: ApplicationsPanelProps) {
   const [query, setQuery] = useState(initialQuery);
   const [stageFilter, setStageFilter] = useState("all");
-  const [state, setState] = useState<ApplicationsState>({ status: "loading" });
+  const [state, setState] = useState<ApplicationsState>(() => {
+    if (!initialItems) return { status: "loading" };
+    return initialItems.length === 0
+      ? { status: "empty" }
+      : { status: "success", items: initialItems };
+  });
+  const hasInitialData = Boolean(initialItems);
   const onCountChangeRef = useRef(onCountChange);
 
   useEffect(() => {
@@ -104,8 +112,13 @@ export function ApplicationsPanel({
   }, []);
 
   useEffect(() => {
+    if (hasInitialData && refreshNonce === 0) {
+      // First screen was already server-rendered; refresh explicitly via refreshNonce.
+      onCountChangeRef.current?.(initialItems?.length ?? 0);
+      return;
+    }
     void loadApplications();
-  }, [loadApplications, refreshNonce]);
+  }, [loadApplications, refreshNonce, initialItems, hasInitialData]);
 
   const items = useMemo(
     () => (state.status === "success" ? state.items : []),

@@ -12,7 +12,11 @@ import {
   CANDIDATE_LOCATION_VALUES,
   CANDIDATE_STAGE_VALUES,
 } from "@/modules/candidates/schema";
-import { JLPT_LEVELS } from "@/lib/utils/tokutei";
+import {
+  DEFAULT_CANDIDATE_NATIONALITY,
+  HOME_COUNTRY_LOCATION_STATUS,
+  JLPT_LEVELS,
+} from "@/lib/utils/tokutei";
 import {
   runCandidateScreeningAI,
   withRetry,
@@ -32,11 +36,18 @@ const intakePayloadSchema = z.object({
   full_name_kana: z.string().trim().max(150).optional().nullable(),
   email: z.string().trim().email("Email không hợp lệ").optional().nullable(),
   phone: z.string().trim().min(6).max(30).optional().nullable(),
-  nationality: z.string().trim().min(2).max(80).default("Vietnam"),
+  nationality: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .default(DEFAULT_CANDIDATE_NATIONALITY),
   jlpt_level: z.enum(JLPT_LEVELS).default("NONE"),
   tokutei_sector: z.string().trim().min(2).max(80),
   tokutei_cert_passed: z.boolean().default(false),
-  location_status: z.enum(CANDIDATE_LOCATION_VALUES).default("vietnam"),
+  location_status: z
+    .enum(CANDIDATE_LOCATION_VALUES)
+    .default(HOME_COUNTRY_LOCATION_STATUS),
   current_prefecture: z.string().trim().max(80).optional().nullable(),
   visa_expires_at: z
     .string()

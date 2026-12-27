@@ -1,5 +1,26 @@
 import { AlertTriangle, Inbox, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import { PIPELINE_STAGES } from "@/lib/utils/tokutei";
+
+/**
+ * Vietnamese labels for raw status/keys passed to `StatusBadge`, so pages
+ * never render mixed-language badges like `rirekisho` / `pending` / `approved`.
+ */
+const STATUS_LABELS_VI: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(PIPELINE_STAGES.map((s) => [s.key, s.labelVi])),
+  pending: "Chờ duyệt",
+  approved: "Đã duyệt",
+  cancelled: "Đã hủy",
+  open: "Đang mở",
+  paused: "Tạm dừng",
+  filled: "Đã tuyển đủ",
+  closed: "Đã đóng",
+  draft: "Bản nháp",
+  active: "Đang hoạt động",
+  inactive: "Tạm ẩn",
+  connected: "Đã kết nối",
+  disconnected: "Chưa kết nối",
+};
 
 export function LoadingState({ label = "Đang tải dữ liệu thực tế từ Supabase..." }: { label?: string }) {
   return (
@@ -133,7 +154,7 @@ export function StatusBadge({
       )}
     >
       <span className="h-1.5 w-1.5 rounded-full bg-current opacity-80" />
-      {label ?? value}
+      {label ?? STATUS_LABELS_VI[value] ?? value}
     </span>
   );
 }

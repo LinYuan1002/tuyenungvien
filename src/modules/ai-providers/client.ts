@@ -19,6 +19,22 @@ export interface ResolvedGeminiKeyCandidate {
   apiKey: string;
 }
 
+const PLACEHOLDER_GEMINI_KEY_PATTERN =
+  /^(your[-_ ]?|replace[-_ ]?|changeme|placeholder|example|dummy|test[-_ ]?key|<.*>)/i;
+
+/**
+ * Filters empty, placeholder, or obviously malformed Gemini keys so the app skips
+ * guaranteed 401/403 round-trips and falls back cleanly (e.g. to user BYOK keys or local templates).
+ * Real Google Gemini keys are long tokens (AIza... or AQ....).
+ */
+export function isUsableGeminiApiKey(raw: string | null | undefined): boolean {
+  const key = (raw ?? "").trim();
+  if (!key || key.length < 20) return false;
+  if (/\s/.test(key)) return false;
+  if (PLACEHOLDER_GEMINI_KEY_PATTERN.test(key)) return false;
+  return true;
+}
+
 /**
  * Resolves ordered Gemini API keys for native multimodal endpoints (Nano Banana Image & Omni Video).
  * Honors the signed-in user's active Gemini BYOK key(s) in `user_ai_connections` first
@@ -47,7 +63,7 @@ export async function resolveGeminiApiKeys(userContext?: {
           if (!row?.encrypted_api_key) continue;
           try {
             const decrypted = decryptApiKey(row.encrypted_api_key as string).trim();
-            if (decrypted && !seenKeys.has(decrypted)) {
+            if (isUsableGeminiApiKey(decrypted) && !seenKeys.has(decrypted)) {
               seenKeys.add(decrypted);
               results.push({
                 source: "user_custom",
@@ -66,7 +82,7 @@ export async function resolveGeminiApiKeys(userContext?: {
   }
 
   const systemKey = process.env.GEMINI_API_KEY?.trim();
-  if (systemKey && systemKey !== "your-gemini-api-key" && !seenKeys.has(systemKey)) {
+  if (systemKey && isUsableGeminiApiKey(systemKey) && !seenKeys.has(systemKey)) {
     seenKeys.add(systemKey);
     results.push({
       source: "system_default",
@@ -108,7 +124,7 @@ export async function resolveUserAiProvider(
   }
 
   const systemKey = process.env.GEMINI_API_KEY?.trim();
-  if (!systemKey || systemKey === "your-gemini-api-key") return null;
+  if (!systemKey || !isUsableGeminiApiKey(systemKey)) return null;
 
   return {
     source: "system_default",

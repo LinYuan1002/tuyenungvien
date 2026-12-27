@@ -4,35 +4,82 @@ import { AuthError, requirePermission } from "@/lib/auth/session";
 import { classifyPostgrestError, SupabaseServiceError } from "@/lib/supabase/errors";
 import { PIPELINE_STAGES, TOKUTEI_SECTORS } from "@/lib/utils/tokutei";
 
-const STATS_PAGE_SIZE = 1000;
-const STATS_MAX_ROWS = 50_000;
-
-interface CandidateStatRow {
-  id: string;
-  stage: string;
-  tokutei_sector: string;
-  created_at: string;
+interface CandidateOverviewStats {
+  total: number;
+  stages: Record<string, number>;
+  sectors: Record<string, number>;
 }
 
-async function fetchAllCandidatesForStats(
-  supabase: SupabaseClient
-): Promise<CandidateStatRow[]> {
-  const rows: CandidateStatRow[] = [];
-  for (let from = 0; from < STATS_MAX_ROWS; from += STATS_PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from("candidates")
-      .select("id, stage, tokutei_sector, created_at")
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: true })
-      .range(from, from + STATS_PAGE_SIZE - 1);
-    if (error) {
-      throw classifyPostgrestError(error, "bảng candidates");
-    }
-    const batch = (data ?? []) as CandidateStatRow[];
-    rows.push(...batch);
-    if (batch.length < STATS_PAGE_SIZE) break;
+function parseCountMap(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const n = typeof value === "number" ? value : Number(value);
+    if (key.length > 0 && Number.isFinite(n)) out[key] = n;
   }
-  return rows;
+  return out;
+}
+
+/**
+ * Aggregated candidate counts for Overview/Analytics.
+ *
+ * Preferred path: one SQL aggregate RPC (`get_candidate_overview_stats`, migration
+ * 202612270011) so we never download the whole candidates table just to count rows.
+ *
+ * Fallback (RPC not deployed yet): parallel head-only count queries that stay
+ * index-friendly and return no row payloads (bounded to stages + sectors).
+ */
+async function fetchCandidateOverviewStats(
+  supabase: SupabaseClient
+): Promise<CandidateOverviewStats> {
+  const { data, error } = await supabase.rpc("get_candidate_overview_stats");
+  if (!error && data && typeof data === "object" && !Array.isArray(data)) {
+    const payload = data as Record<string, unknown>;
+    const total = Number(payload.total ?? 0);
+    return {
+      total: Number.isFinite(total) ? total : 0,
+      stages: parseCountMap(payload.stages),
+      sectors: parseCountMap(payload.sectors),
+    };
+  }
+
+  const [totalRes, ...rest] = await Promise.all([
+    supabase.from("candidates").select("id", { count: "exact", head: true }),
+    ...PIPELINE_STAGES.map((stage) =>
+      supabase
+        .from("candidates")
+        .select("id", { count: "exact", head: true })
+        .eq("stage", stage.key)
+    ),
+    ...TOKUTEI_SECTORS.map((sector) =>
+      supabase
+        .from("candidates")
+        .select("id", { count: "exact", head: true })
+        .eq("tokutei_sector", sector.code)
+    ),
+  ]);
+
+  if (totalRes.error) {
+    throw classifyPostgrestError(totalRes.error, "bảng candidates");
+  }
+
+  const stages: Record<string, number> = {};
+  const sectors: Record<string, number> = {};
+  const stageResults = rest.slice(0, PIPELINE_STAGES.length);
+  const sectorResults = rest.slice(PIPELINE_STAGES.length);
+
+  PIPELINE_STAGES.forEach((stage, index) => {
+    const res = stageResults[index];
+    if (res?.error) throw classifyPostgrestError(res.error, "bảng candidates");
+    stages[stage.key] = res?.count ?? 0;
+  });
+  TOKUTEI_SECTORS.forEach((sector, index) => {
+    const res = sectorResults[index];
+    if (res?.error) throw classifyPostgrestError(res.error, "bảng candidates");
+    sectors[sector.code] = res?.count ?? 0;
+  });
+
+  return { total: totalRes.count ?? 0, stages, sectors };
 }
 
 export type QueryState<T> =
@@ -158,7 +205,7 @@ export async function fetchOverviewMetrics(): Promise<QueryState<OverviewMetrics
 
     const [
       candidatesRes,
-      allStatsCandidates,
+      candidateStats,
       jobsRes,
       appsRes,
       approvalsRes,
@@ -171,7 +218,7 @@ export async function fetchOverviewMetrics(): Promise<QueryState<OverviewMetrics
         )
         .order("created_at", { ascending: false })
         .limit(8),
-      fetchAllCandidatesForStats(admin),
+      fetchCandidateOverviewStats(admin),
       admin
         .from("job_orders")
         .select("id", { count: "exact", head: true })
@@ -207,30 +254,19 @@ export async function fetchOverviewMetrics(): Promise<QueryState<OverviewMetrics
     }
 
     const candidates = candidatesRes.data ?? [];
-    const totalCandidates = allStatsCandidates.length;
+    const totalCandidates = candidateStats.total;
     const totalOpenJobs = jobsRes.count ?? 0;
     const totalApplications = appsRes.count ?? 0;
     const totalPendingApprovals = approvalsRes.count ?? 0;
-
-    const stageCounts = new Map<string, number>();
-    for (const c of allStatsCandidates) {
-      stageCounts.set(c.stage, (stageCounts.get(c.stage) ?? 0) + 1);
-    }
 
     const pipelineBreakdown = PIPELINE_STAGES.map((stage) => ({
       key: stage.key,
       labelVi: stage.labelVi,
       labelJa: stage.labelJa,
-      count: stageCounts.get(stage.key) ?? 0,
+      count: candidateStats.stages[stage.key] ?? 0,
     }));
 
-    const sectorCounts = new Map<string, number>();
-    for (const c of allStatsCandidates) {
-      sectorCounts.set(
-        c.tokutei_sector,
-        (sectorCounts.get(c.tokutei_sector) ?? 0) + 1
-      );
-    }
+    const sectorCounts = new Map(Object.entries(candidateStats.sectors));
 
     const sectorNameMap = new Map(
       TOKUTEI_SECTORS.map((s) => [s.code, s.nameVi])

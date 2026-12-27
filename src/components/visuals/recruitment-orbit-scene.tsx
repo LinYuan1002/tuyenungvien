@@ -61,10 +61,22 @@ export function RecruitmentOrbitScene({
     const container = containerRef.current;
     if (!container) return;
 
+    // Decorative WebGL is optional: never spend bandwidth/CPU on reduced-motion
+    // or data-saver devices.
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const connection = (
+      navigator as Navigator & { connection?: { saveData?: boolean } }
+    ).connection;
+    if (connection?.saveData) return;
+
     let cancelled = false;
     let cleanup: (() => void) | null = null;
+    let idleHandle: number | null = null;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let loadObserver: IntersectionObserver | null = null;
+    let started = false;
 
-    void (async () => {
+    const runScene = async () => {
       let THREE: typeof import("three");
       try {
         THREE = await import("three");
@@ -455,10 +467,66 @@ export function RecruitmentOrbitScene({
         renderer.forceContextLoss?.();
         canvas.remove();
       };
-    })();
+    };
+
+    const start = () => {
+      if (started || cancelled) return;
+      started = true;
+      void runScene();
+    };
+
+    const scheduleStart = () => {
+      if (started || cancelled) return;
+      const run = () => {
+        idleHandle = null;
+        fallbackTimer = null;
+        start();
+      };
+      const win = window as Window & {
+        requestIdleCallback?: (
+          cb: (deadline: IdleDeadline) => void,
+          opts?: { timeout?: number }
+        ) => number;
+        cancelIdleCallback?: (handle: number) => void;
+      };
+      if (typeof win.requestIdleCallback === "function") {
+        idleHandle = win.requestIdleCallback(run, { timeout: 900 });
+        fallbackTimer = setTimeout(run, 1200);
+      } else {
+        fallbackTimer = setTimeout(run, 350);
+      }
+    };
+
+    // Download three.js only when the decorative scene is near the viewport,
+    // then on browser idle so hydration & critical data requests go first.
+    if (typeof IntersectionObserver !== "undefined") {
+      loadObserver = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            loadObserver?.disconnect();
+            loadObserver = null;
+            scheduleStart();
+          }
+        },
+        { rootMargin: "240px" }
+      );
+      loadObserver.observe(container);
+    } else {
+      scheduleStart();
+    }
 
     return () => {
       cancelled = true;
+      loadObserver?.disconnect();
+      if (
+        idleHandle !== null &&
+        typeof (window as Window & { cancelIdleCallback?: (h: number) => void })
+          .cancelIdleCallback === "function"
+      ) {
+        (window as Window & { cancelIdleCallback?: (h: number) => void })
+          .cancelIdleCallback?.(idleHandle);
+      }
+      if (fallbackTimer) clearTimeout(fallbackTimer);
       if (cleanup) {
         cleanup();
         cleanup = null;

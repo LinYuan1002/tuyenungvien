@@ -112,6 +112,8 @@ export interface ChannelAdapter {
 | **Telegram** | Telegram Bot API | `X-Telegram-Bot-Api-Secret-Token` | Official Bot token from `@BotFather`; user must initiate `/start` first | Adapter Contract |
 
 > **Strict Prohibition:** Personal WhatsApp Web scraping, personal Facebook/Zalo automation, or unofficial browser-session relays are forbidden due to account bans, data-leak risk, and Tokutei compliance violations.
+>
+> **Opt-in Unofficial Companion Bridge (disabled by default, explicit risk acceptance):** The self-hosted WhatsApp Web QR linked-device bridge (`scripts/wa-web-bridge.mjs`) is documented separately in [`WHATSAPP_WEB_QR_BRIDGE.md`](./WHATSAPP_WEB_QR_BRIDGE.md). It is **not** the official Cloud API rollout, is isolated via `metadata.transport = "wa_web"` + `waweb:` thread prefix, and remains Approval-First. It is only suitable for small-volume trials on a secondary number; the official WhatsApp Business Cloud API remains required for production business hotlines.
 
 ---
 

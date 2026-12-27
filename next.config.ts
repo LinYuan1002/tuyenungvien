@@ -46,6 +46,13 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  experimental: {
+    // Smaller client/server bundles for icon/UI barrels.
+    optimizePackageImports: ["lucide-react"],
+  },
+  // Keep heavy Node-only libraries (ExcelJS) out of the route bundle so cold
+  // starts and builds stay fast; they are loaded from node_modules at runtime.
+  serverExternalPackages: ["exceljs"],
   async headers() {
     return [
       {

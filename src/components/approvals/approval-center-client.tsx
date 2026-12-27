@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -51,11 +51,22 @@ function statusBadgeClass(status: string): string {
   }
 }
 
-export function ApprovalCenterClient() {
+export interface ApprovalInitialData {
+  role: string;
+  items: ApprovalQueueItem[];
+}
+
+export function ApprovalCenterClient({
+  initialData,
+}: {
+  initialData?: ApprovalInitialData;
+}) {
   const [statusFilter, setStatusFilter] = useState<string>("pending");
-  const [items, setItems] = useState<ApprovalQueueItem[]>([]);
-  const [userRole, setUserRole] = useState<string>("");
-  const [loading, setLoading] = useState<boolean>(true);
+  const [items, setItems] = useState<ApprovalQueueItem[]>(
+    initialData?.items ?? []
+  );
+  const [userRole, setUserRole] = useState<string>(initialData?.role ?? "");
+  const [loading, setLoading] = useState<boolean>(!initialData);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -92,9 +103,22 @@ export function ApprovalCenterClient() {
     }
   }, []);
 
+  // Skip the initial fetch only while the server-rendered pending queue matches
+  // (StrictMode-safe); any tab switch or manual action fetches via /api/approvals.
+  const initialStatusRef = useRef<string | null>(
+    initialData ? "pending" : null
+  );
   useEffect(() => {
+    if (
+      initialData &&
+      statusFilter === "pending" &&
+      initialStatusRef.current === "pending"
+    ) {
+      return;
+    }
+    initialStatusRef.current = null;
     void loadApprovals(statusFilter);
-  }, [statusFilter, loadApprovals]);
+  }, [statusFilter, loadApprovals, initialData]);
 
   async function handleApprove(item: ApprovalQueueItem) {
     setBusyId(item.id);

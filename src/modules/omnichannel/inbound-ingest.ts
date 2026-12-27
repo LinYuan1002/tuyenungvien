@@ -1,38 +1,49 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { DEFAULT_CANDIDATE_NATIONALITY } from "@/lib/utils/tokutei";
 import { runRecruitmentConsultant } from "@/modules/ai/orchestrator";
-import { STAFF_REVIEW_LANGUAGE } from "@/modules/multilingual/config";
-import { translateMessage } from "@/modules/multilingual/translation-engine";
+import {
+  buildNonDestructiveCandidatePatch,
+  extractCandidateInfoDeterministic,
+  extractPhoneFromHint,
+} from "@/modules/candidates/message-extractor";
+import {
+  detectLanguageHeuristic,
+  normalizeLanguageCode,
+  STAFF_REVIEW_LANGUAGE,
+} from "@/modules/multilingual/config";
+import {
+  translateMessage,
+  type TranslationResult,
+} from "@/modules/multilingual/translation-engine";
 import type { NormalizedInboundMessage, OfficialChannelCode } from "@/modules/omnichannel/types";
 
-function mapToStageALegacyChannel(code: OfficialChannelCode): string {
+function mapToConversationChannel(code: OfficialChannelCode): {
+  primary: string;
+  legacyFallback: string;
+} {
   switch (code) {
-    case "zalo_oa":
-      return "zalo";
+    case "whatsapp":
+      return { primary: "whatsapp", legacyFallback: "internal" };
     case "messenger":
+      return { primary: "messenger", legacyFallback: "facebook" };
     case "instagram":
-      return "facebook";
+      return { primary: "instagram", legacyFallback: "facebook" };
+    case "zalo_oa":
+      return { primary: "zalo", legacyFallback: "zalo" };
     case "line":
-      return "line";
+      return { primary: "line", legacyFallback: "line" };
     default:
-      return "internal";
+      return { primary: "internal", legacyFallback: "internal" };
   }
 }
 
-function guessNationalityFromLang(lang: string): string {
-  switch (lang) {
-    case "id":
-      return "Indonesia";
-    case "ja":
-      return "Japan";
-    case "my":
-      return "Myanmar";
-    case "ne":
-      return "Nepal";
-    default:
-      return "Vietnam";
-  }
+function guessNationalityFromLang(): string {
+  // Current recruitment scope: only Indonesian candidates for Japan Tokutei
+  // roles. Explicit nationality mentions are still handled by deterministic
+  // enrichment in step 5b below.
+  return DEFAULT_CANDIDATE_NATIONALITY;
 }
 
 /**
@@ -119,15 +130,31 @@ export async function ingestVerifiedWebhookMessage(params: {
       throw new Error(`Unknown communication channel: ${event.channelCode}`);
     }
 
-    // 3. Translate inbound candidate message -> Vietnamese for staff review
-    const inboundTranslation = await translateMessage({
-      text: event.content,
-      sourceLanguage: event.detectedLanguageHint ?? undefined,
-      targetLanguage: STAFF_REVIEW_LANGUAGE,
-      contextNote: `Inbound ${event.channelCode} message from recruitment candidate.`,
-    });
+    // 3. Translate inbound candidate message -> Vietnamese for staff review.
+    //    Graceful degradation: a Gemini outage/timeout MUST NOT drop the candidate's
+    //    message — the original is still persisted and staff can re-translate in /inbox.
+    let inboundTranslation: TranslationResult | null = null;
+    let translationError: string | null = null;
+    try {
+      inboundTranslation = await translateMessage({
+        text: event.content,
+        sourceLanguage: event.detectedLanguageHint ?? undefined,
+        targetLanguage: STAFF_REVIEW_LANGUAGE,
+        contextNote: `Inbound ${event.channelCode} message from recruitment candidate.`,
+      });
+    } catch (err) {
+      translationError = err instanceof Error ? err.message.slice(0, 300) : "translation_failed";
+      console.error(
+        "[inbound-ingest] Auto-translation failed; continuing without blocking message ingest:",
+        translationError
+      );
+    }
 
-    const detectedLang = inboundTranslation.detectedLanguage;
+    const detectedLang =
+      inboundTranslation?.detectedLanguage ??
+      normalizeLanguageCode(
+        event.detectedLanguageHint || detectLanguageHeuristic(event.content)
+      );
 
     // 4. Find existing thread by (channel_id, external_thread_id), or create candidate + thread
     const { data: existingThread } = await admin
@@ -149,7 +176,7 @@ export async function ingestVerifiedWebhookMessage(params: {
         .insert({
           candidate_code: `${event.channelCode.slice(0, 2).toUpperCase()}-${codeSuffix}`,
           full_name: event.senderName,
-          nationality: guessNationalityFromLang(detectedLang),
+          nationality: guessNationalityFromLang(),
           tokutei_sector: "pending_classification",
           source_channel: event.channelCode,
           stage: "sourcing",
@@ -163,27 +190,42 @@ export async function ingestVerifiedWebhookMessage(params: {
       }
       candidateId = newCand.id as string;
 
-      const { data: newThread, error: threadErr } = await admin
+      const storedChannels = mapToConversationChannel(event.channelCode);
+      const buildThreadPayload = (channelValue: string) => ({
+        candidate_id: candidateId,
+        channel: channelValue,
+        channel_id: channelRow.id,
+        external_thread_id: event.externalThreadId,
+        direction: "system",
+        sender_name: `${event.channelCode}_webhook`,
+        content: "[THREAD_HEADER_V2]",
+        record_kind: "thread",
+        thread_status: "open",
+        primary_language: detectedLang,
+        last_message_at: event.receivedAt,
+        metadata: {
+          channel_code: event.channelCode,
+          ...(event.rawMetadata ?? {}),
+        },
+      });
+
+      let { data: newThread, error: threadErr } = await admin
         .from("conversations")
-        .insert({
-          candidate_id: candidateId,
-          channel: mapToStageALegacyChannel(event.channelCode),
-          channel_id: channelRow.id,
-          external_thread_id: event.externalThreadId,
-          direction: "system",
-          sender_name: `${event.channelCode}_webhook`,
-          content: "[THREAD_HEADER_V2]",
-          record_kind: "thread",
-          thread_status: "open",
-          primary_language: detectedLang,
-          last_message_at: event.receivedAt,
-          metadata: {
-            channel_code: event.channelCode,
-            ...(event.rawMetadata ?? {}),
-          },
-        })
+        .insert(buildThreadPayload(storedChannels.primary))
         .select("id")
         .single();
+
+      // Pre-0012 databases reject the new channel codes; fall back to the legacy
+      // channel column while metadata.channel_code keeps the exact channel.
+      if (threadErr?.code === "23514" && storedChannels.legacyFallback !== storedChannels.primary) {
+        const fallback = await admin
+          .from("conversations")
+          .insert(buildThreadPayload(storedChannels.legacyFallback))
+          .select("id")
+          .single();
+        newThread = fallback.data;
+        threadErr = fallback.error;
+      }
 
       if (threadErr || !newThread) {
         throw new Error("Failed to create conversation thread.");
@@ -250,8 +292,8 @@ export async function ingestVerifiedWebhookMessage(params: {
       throw new Error("Failed to insert inbound message.");
     }
 
-    if (!messageAlreadyPersisted) {
-      await admin.from("message_translations").insert({
+    if (!messageAlreadyPersisted && inboundTranslation) {
+      const { error: translationErr } = await admin.from("message_translations").insert({
         message_id: msgId,
         source_language: detectedLang,
         target_language: STAFF_REVIEW_LANGUAGE,
@@ -260,6 +302,12 @@ export async function ingestVerifiedWebhookMessage(params: {
         model_used: inboundTranslation.modelUsed,
         glossary_applied: inboundTranslation.glossaryApplied,
       });
+      if (translationErr) {
+        console.error(
+          "[inbound-ingest] Failed to persist inbound translation (message kept):",
+          translationErr.message
+        );
+      }
     }
 
     await admin.from("candidate_communication_profiles").upsert(
@@ -272,103 +320,169 @@ export async function ingestVerifiedWebhookMessage(params: {
       { onConflict: "candidate_id" }
     );
 
-    // 6. Generate AI Consultant draft + pending approval (NEVER sends autonomously!)
-    const consultation = await runRecruitmentConsultant(admin, {
-      candidateMessage: event.content,
-      candidateLanguageHint: detectedLang,
-      preferredReplyLanguage: detectedLang,
-      candidateContext: { fullName: event.senderName },
-    });
+    // 5b. Auto-enrich missing candidate fields deterministically (non-destructive; never blocks ingest)
+    try {
+      const rawMeta = (event.rawMetadata ?? {}) as Record<string, unknown>;
+      const senderPhone =
+        extractPhoneFromHint(
+          typeof rawMeta.wa_jid === "string" ? rawMeta.wa_jid : null
+        ) ??
+        extractPhoneFromHint(
+          typeof rawMeta.wa_from === "string" ? rawMeta.wa_from : null
+        ) ??
+        (event.channelCode === "whatsapp" || event.channelCode === "zalo_oa"
+          ? extractPhoneFromHint(event.externalThreadId)
+          : null);
 
-    const { data: taskRow } = await admin
-      .from("ai_tasks")
-      .insert({
-        task_type: "consult",
-        conversation_id: conversationId,
-        message_id: msgId,
-        candidate_id: candidateId,
-        model: consultation.modelUsed,
-        prompt_version: "v2.0",
-        status: "completed",
-        latency_ms: consultation.latencyMs,
-        risk_level: consultation.risk.riskLevel,
-        output_json: {
-          intent: consultation.intent,
-          detected_language: detectedLang,
-          risk_flags: consultation.risk.flags,
-        },
-        completed_at: new Date().toISOString(),
-      })
-      .select("id")
-      .single();
+      const deterministic = extractCandidateInfoDeterministic(
+        [
+          {
+            direction: "inbound",
+            sender_name: event.senderName,
+            content: event.content,
+          },
+        ],
+        {
+          senderPhone,
+          senderName: event.senderName,
+          language: detectedLang,
+        }
+      );
 
-    const dbKbChunkIds = consultation.kbChunksUsed
-      .map((c) => c.chunkId)
-      .filter((id): id is string => typeof id === "string" && id.length > 0);
-
-    let revRow: { id: string; content_sha256: string | null } | null = null;
-    const { data: insertedRev, error: revErr } = await admin
-      .from("ai_draft_revisions")
-      .insert({
-        conversation_id: conversationId,
-        candidate_id: candidateId,
-        trigger_message_id: msgId,
-        ai_task_id: taskRow?.id ?? null,
-        draft_kind: "outbound_reply",
-        version_number: 1,
-        target_language: consultation.targetLanguage,
-        draft_content: consultation.draftReply,
-        staff_translation_vi: consultation.staffTranslationVi,
-        suggested_payload: consultation.suggestedProfileUpdates,
-        content_sha256: consultation.contentSha256,
-        risk_level: consultation.risk.riskLevel,
-        risk_flags: consultation.risk.flags,
-        kb_chunk_ids: dbKbChunkIds,
-        created_by_type: "ai",
-      })
-      .select("id, content_sha256")
-      .single();
-
-    if (revErr) {
-      if (revErr.code === "23505") {
-        // Retry: deterministic revision for this trigger message already exists.
-        const { data: existingRev } = await admin
-          .from("ai_draft_revisions")
-          .select("id, content_sha256")
-          .eq("conversation_id", conversationId)
-          .eq("trigger_message_id", msgId)
-          .eq("version_number", 1)
+      if (deterministic.detectedCount > 0) {
+        const { data: currentCand } = await admin
+          .from("candidates")
+          .select("*")
+          .eq("id", candidateId)
           .maybeSingle();
-        revRow = existingRev ?? null;
-      } else {
-        throw new Error("Failed to persist AI draft revision.");
-      }
-    } else {
-      revRow = insertedRev;
-    }
 
-    if (revRow && !consultation.risk.isBlocked) {
-      const { data: existingApproval } = await admin
-        .from("approvals")
-        .select("id")
-        .eq("draft_revision_id", revRow.id)
-        .maybeSingle();
+        const { patch } = buildNonDestructiveCandidatePatch(
+          (currentCand as Record<string, unknown> | null) ?? null,
+          deterministic.fields,
+          { overwriteExisting: false }
+        );
 
-      if (!existingApproval) {
-        const { error: apprErr } = await admin.from("approvals").insert({
-          entity_type: "ai_draft",
-          entity_id: revRow.id,
-          candidate_id: candidateId,
-          approval_type: "outbound_reply",
-          status: "pending",
-          draft_revision_id: revRow.id,
-          content_sha256: revRow.content_sha256,
-          request_notes: `[${event.channelCode.toUpperCase()}] ${consultation.conversationSummaryVi}`,
-        });
-        if (apprErr) {
-          throw new Error("Failed to create pending approval for AI draft.");
+        if (Object.keys(patch).length > 0) {
+          await admin.from("candidates").update(patch).eq("id", candidateId);
         }
       }
+    } catch (enrichErr) {
+      console.error(
+        "[inbound-ingest] Candidate deterministic enrichment failed; continuing without blocking ingest:",
+        enrichErr instanceof Error ? enrichErr.message : enrichErr
+      );
+    }
+
+    // 6. Generate AI Consultant draft + pending approval (NEVER sends autonomously!)
+    //    Graceful degradation: AI errors are logged, the message stays in Inbox.
+    let aiDraftReady = false;
+    let aiDraftError: string | null = null;
+    try {
+      const consultation = await runRecruitmentConsultant(admin, {
+        candidateMessage: event.content,
+        candidateLanguageHint: detectedLang,
+        preferredReplyLanguage: detectedLang,
+        candidateContext: { fullName: event.senderName },
+      });
+
+      const { data: taskRow } = await admin
+        .from("ai_tasks")
+        .insert({
+          task_type: "consult",
+          conversation_id: conversationId,
+          message_id: msgId,
+          candidate_id: candidateId,
+          model: consultation.modelUsed,
+          prompt_version: "v2.0",
+          status: "completed",
+          latency_ms: consultation.latencyMs,
+          risk_level: consultation.risk.riskLevel,
+          output_json: {
+            intent: consultation.intent,
+            detected_language: detectedLang,
+            risk_flags: consultation.risk.flags,
+          },
+          completed_at: new Date().toISOString(),
+        })
+        .select("id")
+        .single();
+
+      const dbKbChunkIds = consultation.kbChunksUsed
+        .map((c) => c.chunkId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0);
+
+      let revRow: { id: string; content_sha256: string | null } | null = null;
+      const { data: insertedRev, error: revErr } = await admin
+        .from("ai_draft_revisions")
+        .insert({
+          conversation_id: conversationId,
+          candidate_id: candidateId,
+          trigger_message_id: msgId,
+          ai_task_id: taskRow?.id ?? null,
+          draft_kind: "outbound_reply",
+          version_number: 1,
+          target_language: consultation.targetLanguage,
+          draft_content: consultation.draftReply,
+          staff_translation_vi: consultation.staffTranslationVi,
+          suggested_payload: consultation.suggestedProfileUpdates,
+          content_sha256: consultation.contentSha256,
+          risk_level: consultation.risk.riskLevel,
+          risk_flags: consultation.risk.flags,
+          kb_chunk_ids: dbKbChunkIds,
+          created_by_type: "ai",
+        })
+        .select("id, content_sha256")
+        .single();
+
+      if (revErr) {
+        if (revErr.code === "23505") {
+          // Retry: deterministic revision for this trigger message already exists.
+          const { data: existingRev } = await admin
+            .from("ai_draft_revisions")
+            .select("id, content_sha256")
+            .eq("conversation_id", conversationId)
+            .eq("trigger_message_id", msgId)
+            .eq("version_number", 1)
+            .maybeSingle();
+          revRow = existingRev ?? null;
+        } else {
+          throw new Error("Failed to persist AI draft revision.");
+        }
+      } else {
+        revRow = insertedRev;
+      }
+
+      if (revRow && !consultation.risk.isBlocked) {
+        const { data: existingApproval } = await admin
+          .from("approvals")
+          .select("id")
+          .eq("draft_revision_id", revRow.id)
+          .maybeSingle();
+
+        if (!existingApproval) {
+          const { error: apprErr } = await admin.from("approvals").insert({
+            entity_type: "ai_draft",
+            entity_id: revRow.id,
+            candidate_id: candidateId,
+            approval_type: "outbound_reply",
+            status: "pending",
+            draft_revision_id: revRow.id,
+            content_sha256: revRow.content_sha256,
+            request_notes: `[${event.channelCode.toUpperCase()}] ${consultation.conversationSummaryVi}`,
+          });
+          if (apprErr) {
+            throw new Error("Failed to create pending approval for AI draft.");
+          }
+        }
+      }
+
+      aiDraftReady = Boolean(revRow);
+    } catch (err) {
+      aiDraftError = err instanceof Error ? err.message.slice(0, 300) : "ai_draft_failed";
+      console.error(
+        "[inbound-ingest] AI consultant draft failed; inbound message remains available in Inbox:",
+        aiDraftError
+      );
     }
 
     await admin
@@ -382,6 +496,10 @@ export async function ingestVerifiedWebhookMessage(params: {
       candidateId,
       messageId: msgId as string,
       detectedLanguage: detectedLang,
+      translated: Boolean(inboundTranslation),
+      translationError,
+      aiDraftReady,
+      aiDraftError,
       autonomousSendAllowed: false as const,
     };
   } catch (err) {

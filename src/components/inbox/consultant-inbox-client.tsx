@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   Bot,
   CheckCircle2,
+  Download,
+  FileSpreadsheet,
   Headphones,
   Languages,
   Loader2,
@@ -13,31 +16,49 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  UserCheck,
+  Wifi,
 } from "lucide-react";
+import {
+  ThreadExtractPanel,
+  downloadCandidatesExcel,
+} from "@/components/inbox/thread-extract-panel";
 
-interface ThreadSummary {
+export interface ThreadSummary {
   id: string;
   candidate_id: string | null;
   channel_code: string;
   channel_display_name: string;
+  channel?: string;
   thread_status: string;
   primary_language: string;
   last_message_at: string | null;
+  is_wa_web?: boolean;
+  metadata?: Record<string, unknown> | null;
+  external_thread_id?: string | null;
   candidate?: {
     id: string;
     full_name: string;
     candidate_code: string | null;
     nationality: string;
     tokutei_sector: string;
+    jlpt_level?: string | null;
   } | null;
 }
 
-interface CandidateOption {
+export interface CandidateOption {
   id: string;
   full_name: string;
   candidate_code: string | null;
   nationality: string;
   tokutei_sector: string;
+}
+
+interface MessageTranslationItem {
+  target_language: string;
+  translated_content: string;
+  translator_type?: string;
+  created_at?: string | null;
 }
 
 interface ThreadMessage {
@@ -48,11 +69,10 @@ interface ThreadMessage {
   original_content: string;
   original_language: string;
   delivery_status: string;
+  approved_revision_id?: string | null;
   created_at: string;
-  translation?: {
-    target_language: string;
-    translated_content: string;
-  } | null;
+  translation?: MessageTranslationItem | null;
+  translations?: Record<string, MessageTranslationItem>;
 }
 
 interface ThreadDraft {
@@ -74,6 +94,12 @@ interface ThreadDraft {
   } | null;
 }
 
+export interface InboxInitialData {
+  role?: string;
+  threads: ThreadSummary[];
+  candidates: CandidateOption[];
+}
+
 const TARGET_LANGUAGES = [
   { code: "id", label: "Bahasa Indonesia (ID)" },
   { code: "vi", label: "Tiếng Việt (VI)" },
@@ -91,6 +117,45 @@ const CHANNEL_BADGE_MAP: Record<string, string> = {
   line: "LINE",
 };
 
+function isWaWebThread(t: ThreadSummary | null | undefined): boolean {
+  if (!t) return false;
+  if (t.is_wa_web === true) return true;
+  if (
+    t.metadata &&
+    typeof t.metadata === "object" &&
+    !Array.isArray(t.metadata) &&
+    (t.metadata as Record<string, unknown>).transport === "wa_web"
+  ) {
+    return true;
+  }
+  return (
+    typeof t.external_thread_id === "string" &&
+    t.external_thread_id.startsWith("waweb:")
+  );
+}
+
+function getThreadChannelLabel(t: ThreadSummary | null | undefined): string {
+  if (!t) return "";
+  if (isWaWebThread(t)) return "WhatsApp Web";
+  return CHANNEL_BADGE_MAP[t.channel_code] ?? t.channel_code;
+}
+
+function getMessageTranslation(
+  m: ThreadMessage,
+  targetLanguage: string
+): MessageTranslationItem | null {
+  const fromMap = m.translations?.[targetLanguage];
+  if (fromMap && fromMap.translated_content?.trim()) return fromMap;
+  if (
+    m.translation &&
+    m.translation.target_language === targetLanguage &&
+    m.translation.translated_content?.trim()
+  ) {
+    return m.translation;
+  }
+  return null;
+}
+
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "UV";
@@ -105,23 +170,42 @@ function formatShortTime(iso: string | null): string {
   return d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
 }
 
-export function ConsultantInboxClient() {
-  const [threads, setThreads] = useState<ThreadSummary[]>([]);
-  const [candidates, setCandidates] = useState<CandidateOption[]>([]);
+export function ConsultantInboxClient({
+  initialData,
+}: {
+  initialData?: InboxInitialData;
+}) {
+  const [threads, setThreads] = useState<ThreadSummary[]>(
+    initialData?.threads ?? []
+  );
+  const [candidates, setCandidates] = useState<CandidateOption[]>(
+    initialData?.candidates ?? []
+  );
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(
+    initialData?.threads?.[0]?.id ?? null
+  );
   const [activeThread, setActiveThread] = useState<ThreadSummary | null>(null);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [drafts, setDrafts] = useState<ThreadDraft[]>([]);
 
-  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [loadingThreads, setLoadingThreads] = useState(!initialData);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [aiDrafting, setAiDrafting] = useState(false);
+  const [showExtractPanel, setShowExtractPanel] = useState(false);
+  const [exportingAllExcel, setExportingAllExcel] = useState(false);
+  const [exportingThreadExcel, setExportingThreadExcel] = useState(false);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // Ban CSKH AI Standby Mode (when owner is busy)
   const [aiStandbyMode, setAiStandbyMode] = useState(true);
+
+  // Live AI translation (dịch trực tiếp tin nhắn trong hội thoại)
+  const [autoTranslateVi, setAutoTranslateVi] = useState(true);
+  const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
+  const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
 
   // Staff 2-way composer state (Vietnamese -> Candidate Language)
   const [staffReplyVi, setStaffReplyVi] = useState("");
@@ -129,21 +213,53 @@ export function ConsultantInboxClient() {
 
   // Website Chat inbound simulator
   const [showSimulator, setShowSimulator] = useState(false);
-  const [simCandidateId, setSimCandidateId] = useState("");
+  const [simCandidateId, setSimCandidateId] = useState(
+    initialData?.candidates?.[0]?.id ?? ""
+  );
   const [simMessage, setSimMessage] = useState(
     "Halo Kak, saya dari Indonesia, sudah lulus JLPT N4 dan ingin daftar Tokutei Ginou bidang Kaigo. Apa saja syarat dan langkah selanjutnya?"
   );
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const selectedThreadIdRef = useRef<string | null>(null);
+  const busyRef = useRef(false);
+  const detailInFlightRef = useRef(false);
+  const lastThreadsSnapshotRef = useRef<string | null>(null);
+  const lastDetailSnapshotRef = useRef<{ threadId: string; json: string } | null>(null);
+  const translateInFlightRef = useRef<Set<string>>(new Set());
+  const autoAttemptedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    selectedThreadIdRef.current = selectedThreadId;
+  }, [selectedThreadId]);
+
+  useEffect(() => {
+    busyRef.current =
+      busyAction || aiDrafting || exportingAllExcel || exportingThreadExcel;
+  }, [busyAction, aiDrafting, exportingAllExcel, exportingThreadExcel]);
 
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem("ro_cskh_ai_standby");
       if (saved === "false") setAiStandbyMode(false);
+      const savedAuto = window.localStorage.getItem("ro_inbox_auto_translate_vi");
+      if (savedAuto === "false") setAutoTranslateVi(false);
     } catch {
       // ignore storage errors
     }
   }, []);
+
+  function toggleAutoTranslateVi() {
+    setAutoTranslateVi((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("ro_inbox_auto_translate_vi", String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
 
   function toggleAiStandby() {
     setAiStandbyMode((prev) => {
@@ -158,59 +274,167 @@ export function ConsultantInboxClient() {
   }
 
   const loadThreads = useCallback(
-    async (selectId?: string) => {
-      setLoadingThreads(true);
+    async (selectId?: string, opts?: { silent?: boolean }) => {
+      if (!opts?.silent) setLoadingThreads(true);
       try {
         const res = await fetch("/api/inbox/threads", { cache: "no-store" });
         const json = await res.json();
         if (res.ok && json.ok) {
           const list: ThreadSummary[] = json.data.threads ?? [];
           const cands: CandidateOption[] = json.data.candidates ?? [];
+          const snapshot = JSON.stringify({ list, cands });
+          // Silent polls: skip re-render when nothing changed.
+          if (opts?.silent && lastThreadsSnapshotRef.current === snapshot) {
+            return;
+          }
+          lastThreadsSnapshotRef.current = snapshot;
           setThreads(list);
           setCandidates(cands);
-          if (!simCandidateId && cands[0]) {
-            setSimCandidateId(cands[0].id);
-          }
+          setSimCandidateId((prev) => prev || cands[0]?.id || "");
           if (selectId) {
             setSelectedThreadId(selectId);
-          } else if (!selectedThreadId && list[0]) {
+          } else if (!selectedThreadIdRef.current && list[0]) {
             setSelectedThreadId(list[0].id);
           }
+          setLastSyncAt(new Date().toISOString());
         }
+      } catch {
+        // silent polling failures are ignored
       } finally {
-        setLoadingThreads(false);
+        if (!opts?.silent) setLoadingThreads(false);
       }
     },
-    [selectedThreadId, simCandidateId]
+    []
   );
 
-  const loadThreadDetail = useCallback(async (threadId: string) => {
-    setLoadingDetail(true);
-    try {
-      const res = await fetch(`/api/inbox/threads/${threadId}`, { cache: "no-store" });
-      const json = await res.json();
-      if (res.ok && json.ok) {
-        // API returns `candidate` as a sibling of `thread`; keep candidate
-        // context attached so name/sector/Tokutei-aware AI never loses it.
-        setActiveThread({
-          ...(json.data.thread as ThreadSummary),
-          candidate:
-            (json.data.candidate as ThreadSummary["candidate"] | null) ?? null,
-        });
-        setMessages(json.data.messages ?? []);
-        setDrafts(json.data.drafts ?? []);
-        if (json.data.thread?.primary_language) {
-          setTargetLang(json.data.thread.primary_language);
+  const loadThreadDetail = useCallback(
+    async (threadId: string, opts?: { silent?: boolean }) => {
+      const silent = opts?.silent === true;
+      if (silent && detailInFlightRef.current) return;
+      detailInFlightRef.current = true;
+      if (!silent) setLoadingDetail(true);
+      try {
+        const res = await fetch(`/api/inbox/threads/${threadId}`, { cache: "no-store" });
+        const json = await res.json();
+        if (res.ok && json.ok) {
+          if (silent && selectedThreadIdRef.current !== threadId) return;
+          // Silent polls: skip state updates / re-render when payload is identical.
+          const snapshot = JSON.stringify(json.data);
+          if (
+            silent &&
+            lastDetailSnapshotRef.current?.threadId === threadId &&
+            lastDetailSnapshotRef.current.json === snapshot
+          ) {
+            return;
+          }
+          lastDetailSnapshotRef.current = { threadId, json: snapshot };
+          // API returns `candidate` as a sibling of `thread`; keep candidate
+          // context attached so name/sector/Tokutei-aware AI never loses it.
+          setActiveThread({
+            ...(json.data.thread as ThreadSummary),
+            candidate:
+              (json.data.candidate as ThreadSummary["candidate"] | null) ?? null,
+          });
+          setMessages(json.data.messages ?? []);
+          setDrafts(json.data.drafts ?? []);
+          if (!silent && json.data.thread?.primary_language) {
+            setTargetLang(json.data.thread.primary_language);
+          }
+          setLastSyncAt(new Date().toISOString());
         }
+      } catch {
+        // silent polling failures are ignored
+      } finally {
+        detailInFlightRef.current = false;
+        if (!silent) setLoadingDetail(false);
+      }
+    },
+    []
+  );
+
+  const applyMessageTranslation = useCallback(
+    (messageId: string, targetLanguage: string, item: MessageTranslationItem) => {
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id !== messageId) return m;
+        const translations = { ...(m.translations ?? {}), [targetLanguage]: item };
+        const translation =
+          targetLanguage === "vi" || !m.translation ? item : m.translation;
+        return { ...m, translations, translation };
+      })
+    );
+  },
+  []
+  );
+
+  const requestMessageTranslation = useCallback(
+    async (messageId: string, opts?: { silent?: boolean; force?: boolean }) => {
+    if (translateInFlightRef.current.has(messageId)) return;
+    translateInFlightRef.current.add(messageId);
+    setTranslatingIds((prev) => ({ ...prev, [messageId]: true }));
+    setTranslationErrors((prev) => {
+      if (!(messageId in prev)) return prev;
+      const next = { ...prev };
+      delete next[messageId];
+      return next;
+    });
+    try {
+      const res = await fetch(`/api/inbox/messages/${messageId}/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetLanguage: "vi", force: Boolean(opts?.force) }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        data?: {
+          targetLanguage?: string;
+          translatedContent?: string;
+          translatorType?: string;
+          createdAt?: string | null;
+        };
+        error?: { message?: string };
+      };
+      if (!res.ok || !json.ok || !json.data) {
+        const msg = json.error?.message || "Không thể dịch tin nhắn bằng AI lúc này.";
+        setTranslationErrors((prev) => ({ ...prev, [messageId]: msg }));
+        if (!opts?.silent) setBanner({ type: "err", text: msg });
+        return;
+      }
+      const lang = json.data.targetLanguage || "vi";
+      applyMessageTranslation(messageId, lang, {
+        target_language: lang,
+        translated_content: json.data.translatedContent || "",
+        translator_type: json.data.translatorType || "ai",
+        created_at: json.data.createdAt ?? new Date().toISOString(),
+      });
+      if (!opts?.silent) {
+        setBanner({ type: "ok", text: "AI đã dịch tin nhắn sang Tiếng Việt." });
+      }
+    } catch {
+      setTranslationErrors((prev) => ({
+        ...prev,
+        [messageId]: "Lỗi kết nối khi dịch tin nhắn bằng AI.",
+      }));
+      if (!opts?.silent) {
+        setBanner({ type: "err", text: "Lỗi kết nối khi dịch tin nhắn bằng AI." });
       }
     } finally {
-      setLoadingDetail(false);
+      translateInFlightRef.current.delete(messageId);
+      setTranslatingIds((prev) => {
+        if (!(messageId in prev)) return prev;
+        const next = { ...prev };
+        delete next[messageId];
+        return next;
+      });
     }
-  }, []);
+  },
+  [applyMessageTranslation]
+  );
 
   useEffect(() => {
+    if (initialData) return; // thread list was already server-rendered
     void loadThreads();
-  }, [loadThreads]);
+  }, [loadThreads, initialData]);
 
   useEffect(() => {
     if (selectedThreadId) {
@@ -221,6 +445,37 @@ export function ConsultantInboxClient() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, selectedThreadId]);
+
+  // Live sync: poll active thread (~5s) & thread list (~12s) while visible.
+  useEffect(() => {
+    if (!selectedThreadId) return;
+    const timerDetail = setInterval(() => {
+      if (document.visibilityState === "hidden" || busyRef.current) return;
+      void loadThreadDetail(selectedThreadId, { silent: true });
+    }, 5000);
+    const timerList = setInterval(() => {
+      if (document.visibilityState === "hidden" || busyRef.current) return;
+      void loadThreads(undefined, { silent: true });
+    }, 12000);
+    return () => {
+      clearInterval(timerDetail);
+      clearInterval(timerList);
+    };
+  }, [selectedThreadId, loadThreadDetail, loadThreads]);
+
+  // Auto AI translation: translate any non-Vietnamese message lacking a `vi` translation.
+  useEffect(() => {
+    if (!autoTranslateVi || !selectedThreadId) return;
+    for (const m of messages) {
+      if (m.direction === "system") continue;
+      if ((m.original_language || "").toLowerCase() === "vi") continue;
+      if (getMessageTranslation(m, "vi")) continue;
+      if (autoAttemptedRef.current.has(m.id)) continue;
+      if (translateInFlightRef.current.has(m.id)) continue;
+      autoAttemptedRef.current.add(m.id);
+      void requestMessageTranslation(m.id, { silent: true });
+    }
+  }, [messages, autoTranslateVi, selectedThreadId, requestMessageTranslation]);
 
   const filteredThreads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -457,6 +712,46 @@ export function ConsultantInboxClient() {
     }
   }
 
+  async function handleExportAllExcel() {
+    setExportingAllExcel(true);
+    setBanner(null);
+    try {
+      const result = await downloadCandidatesExcel({ includeMessages: true });
+      if (!result.ok) {
+        setBanner({ type: "err", text: result.message });
+      } else {
+        setBanner({
+          type: "ok",
+          text: `Đã xuất file Excel (${result.filename}) gồm danh sách ứng viên và lịch sử tin nhắn.`,
+        });
+      }
+    } finally {
+      setExportingAllExcel(false);
+    }
+  }
+
+  async function handleExportSelectedThreadExcel() {
+    if (!selectedThreadId) return;
+    setExportingThreadExcel(true);
+    setBanner(null);
+    try {
+      const result = await downloadCandidatesExcel({
+        threadId: selectedThreadId,
+        includeMessages: true,
+      });
+      if (!result.ok) {
+        setBanner({ type: "err", text: result.message });
+      } else {
+        setBanner({
+          type: "ok",
+          text: `Đã xuất Excel đoạn chat hiện tại (${result.filename}).`,
+        });
+      }
+    } finally {
+      setExportingThreadExcel(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       {/* Ban CSKH AI Standby Status Bar */}
@@ -500,6 +795,23 @@ export function ConsultantInboxClient() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-semibold text-emerald-700">
+            <Wifi className="h-3 w-3" />
+            Trực tiếp{lastSyncAt ? ` · ${formatShortTime(lastSyncAt)}` : ""}
+          </span>
+          <button
+            type="button"
+            onClick={toggleAutoTranslateVi}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+              autoTranslateVi
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+            title="Tự động dịch mọi tin nhắn chưa có bản dịch sang Tiếng Việt bằng AI"
+          >
+            <Languages className="h-3.5 w-3.5" />
+            {autoTranslateVi ? "Tự động dịch AI: Bật" : "Tự động dịch AI: Tắt"}
+          </button>
           <button
             type="button"
             onClick={toggleAiStandby}
@@ -511,6 +823,20 @@ export function ConsultantInboxClient() {
           >
             <Bot className="h-3.5 w-3.5" />
             {aiStandbyMode ? "Tắt chế độ AI trực thay" : "Bật AI trực thay"}
+          </button>
+          <button
+            type="button"
+            disabled={exportingAllExcel}
+            onClick={() => void handleExportAllExcel()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800 disabled:opacity-50"
+            title="Tải file Excel (.xlsx) toàn bộ ứng viên và lịch sử tin nhắn"
+          >
+            {exportingAllExcel ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="h-3.5 w-3.5 text-teal-700" />
+            )}
+            Xuất Excel (.xlsx)
           </button>
           <button
             type="button"
@@ -579,7 +905,7 @@ export function ConsultantInboxClient() {
             </div>
             <div className="md:col-span-2">
               <label className="block text-[11px] font-semibold text-slate-600">
-                Tin nhắn ứng viên (Bahasa Indonesia / 日本語 / English / Việt)
+                Tin nhắn ứng viên Indonesia (Bahasa Indonesia / English / 日本語)
               </label>
               <div className="mt-1 flex gap-2">
                 <input
@@ -631,14 +957,14 @@ export function ConsultantInboxClient() {
               <div className="p-6 text-center text-xs text-slate-500">
                 Chưa có cuộc trò chuyện nào. Bấm{" "}
                 <strong>Test tin nhắn đến</strong> ở trên hoặc kết nối
-                Messenger / WhatsApp / Zalo OA trong mục Settings.
+                WhatsApp Cloud API / WhatsApp Web (QR) / Messenger / Instagram /
+                Zalo OA trong mục Settings để nhận tin từ ứng viên Indonesia.
               </div>
             ) : (
               filteredThreads.map((t) => {
                 const active = t.id === selectedThreadId;
                 const displayName = t.candidate?.full_name ?? "Ứng viên mới";
-                const channelLabel =
-                  CHANNEL_BADGE_MAP[t.channel_code] ?? t.channel_code;
+                const channelLabel = getThreadChannelLabel(t);
                 return (
                   <button
                     key={t.id}
@@ -670,7 +996,11 @@ export function ConsultantInboxClient() {
                         </span>
                       </div>
                       <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          isWaWebThread(t)
+                            ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                            : "bg-slate-100 text-slate-600"
+                        }`}>
                           {channelLabel}
                         </span>
                         <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-700 uppercase">
@@ -701,9 +1031,9 @@ export function ConsultantInboxClient() {
                 Chọn một người gửi bên trái để bắt đầu trò chuyện
               </p>
               <p className="mt-1 max-w-md text-xs text-slate-500">
-                Tin nhắn tiếng Indonesia / Nhật từ ứng viên sẽ tự động dịch sang
-                Tiếng Việt. Khi bạn gõ Tiếng Việt, AI sẽ tự động chuyển sang
-                ngôn ngữ ứng viên hiểu được.
+                Tin nhắn tiếng Indonesia (Bahasa Indonesia / English / Nhật) từ
+                ứng viên sẽ tự động dịch sang Tiếng Việt. Khi bạn gõ Tiếng Việt,
+                AI sẽ tự động chuyển sang ngôn ngữ ứng viên hiểu được.
               </p>
             </div>
           ) : (
@@ -721,8 +1051,10 @@ export function ConsultantInboxClient() {
                       {activeThread?.candidate?.full_name ?? "Ứng viên"}
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      {activeThread?.channel_display_name ??
-                        activeThread?.channel_code}{" "}
+                      {isWaWebThread(activeThread)
+                        ? "WhatsApp Web (QR)"
+                        : activeThread?.channel_display_name ??
+                          activeThread?.channel_code}{" "}
                       · Ngôn ngữ ứng viên:{" "}
                       <strong className="uppercase text-teal-700">
                         {activeThread?.primary_language}
@@ -734,7 +1066,33 @@ export function ConsultantInboxClient() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowExtractPanel((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ring-1 transition ${
+                      showExtractPanel
+                        ? "bg-teal-600 text-white ring-teal-600 hover:bg-teal-700"
+                        : "bg-white text-slate-700 ring-slate-200 hover:bg-teal-50 hover:text-teal-800 hover:ring-teal-200"
+                    }`}
+                  >
+                    <UserCheck className="h-3.5 w-3.5" />
+                    Trích xuất &amp; Lưu hồ sơ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingThreadExcel}
+                    onClick={() => void handleExportSelectedThreadExcel()}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 transition hover:bg-teal-50 hover:text-teal-800 hover:ring-teal-200 disabled:opacity-50"
+                    title="Xuất file Excel ứng viên và lịch sử chat của hội thoại này"
+                  >
+                    {exportingThreadExcel ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    Excel chat này
+                  </button>
                   <button
                     type="button"
                     disabled={aiDrafting || busyAction}
@@ -760,6 +1118,22 @@ export function ConsultantInboxClient() {
                 </div>
               </div>
 
+              {showExtractPanel && (
+                <ThreadExtractPanel
+                  threadId={selectedThreadId}
+                  candidatePreview={activeThread?.candidate ?? null}
+                  onClose={() => setShowExtractPanel(false)}
+                  onApplied={async ({ message }) => {
+                    setBanner({ type: "ok", text: message });
+                    await Promise.all([
+                      loadThreadDetail(selectedThreadId),
+                      loadThreads(undefined, { silent: true }),
+                    ]);
+                  }}
+                  onErrorBanner={(msg) => setBanner({ type: "err", text: msg })}
+                />
+              )}
+
               {/* Chat Bubbles Stream */}
               <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/50 p-4">
                 {loadingDetail ? (
@@ -775,6 +1149,16 @@ export function ConsultantInboxClient() {
                     const isInbound = m.direction === "inbound";
                     const senderLabel =
                       m.sender_name ?? (isInbound ? "Ứng viên" : "Bạn (CSKH)");
+                    const viTranslation = getMessageTranslation(m, "vi");
+                    const originalLang = (m.original_language || "vi").toLowerCase();
+                    const isAlreadyVietnamese = originalLang === "vi";
+                    const hasUsableVi = Boolean(
+                      viTranslation && viTranslation.translated_content.trim()
+                    );
+                    const isTranslating = Boolean(translatingIds[m.id]);
+                    const translationError = translationErrors[m.id];
+                    const canTranslate =
+                      !isAlreadyVietnamese && m.direction !== "system" && !hasUsableVi;
                     return (
                       <div
                         key={m.id}
@@ -792,18 +1176,32 @@ export function ConsultantInboxClient() {
                               : "rounded-tr-sm bg-teal-600 text-white"
                           }`}
                         >
-                          {isInbound && m.translation ? (
+                          {!isInbound && hasUsableVi && !isAlreadyVietnamese ? (
+                            <div className="mt-2 rounded-xl bg-white/95 px-3 py-2 text-left text-[11px] text-slate-700">
+                              <div className="mb-1 inline-flex items-center gap-1 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700">
+                                <Languages className="h-3 w-3" />
+                                AI dịch Tiếng Việt
+                                {viTranslation?.translator_type === "ai_draft_vi"
+                                  ? " (từ bản nháp)"
+                                  : ""}
+                              </div>
+                              <p className="whitespace-pre-wrap font-medium text-slate-800">
+                                {viTranslation?.translated_content}
+                              </p>
+                            </div>
+                          ) : null}
+                          {isInbound && hasUsableVi ? (
                             <>
                               <div className="mb-1 inline-flex items-center gap-1 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700">
                                 <Languages className="h-3 w-3" />
-                                Bản dịch Tiếng Việt
+                                AI dịch Tiếng Việt
                               </div>
                               <p className="whitespace-pre-wrap text-[13px] leading-relaxed font-medium text-slate-900">
-                                {m.translation.translated_content}
+                                {viTranslation?.translated_content}
                               </p>
                               <div className="mt-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-500">
                                 <span className="font-semibold uppercase">
-                                  Gốc [{m.original_language}]:
+                                  Gốc [{m.original_language.toUpperCase()}]:
                                 </span>{" "}
                                 {m.original_content}
                               </div>
@@ -814,13 +1212,47 @@ export function ConsultantInboxClient() {
                                 {m.original_content}
                               </p>
                               <div
-                                className={`mt-1 text-right text-[10px] ${
+                                className={`mt-1 flex items-center justify-end gap-2 text-right text-[10px] ${
                                   isInbound ? "text-slate-400" : "text-teal-100"
                                 }`}
                               >
-                                [{m.original_language.toUpperCase()}] ·{" "}
-                                {m.delivery_status}
+                                <span>
+                                  [{m.original_language.toUpperCase()}] ·{" "}
+                                  {m.delivery_status}
+                                </span>
+                                {canTranslate && (
+                                  <button
+                                    type="button"
+                                    disabled={isTranslating}
+                                    onClick={() =>
+                                      void requestMessageTranslation(m.id)
+                                    }
+                                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition disabled:opacity-60 ${
+                                      isInbound
+                                        ? "bg-teal-50 text-teal-700 ring-1 ring-teal-200 hover:bg-teal-100"
+                                        : "bg-white/15 text-white hover:bg-white/25"
+                                    }`}
+                                    title="Dịch tin nhắn này sang Tiếng Việt bằng AI"
+                                  >
+                                    {isTranslating ? (
+                                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                    ) : (
+                                      <Languages className="h-2.5 w-2.5" />
+                                    )}
+                                    {isTranslating ? "Đang dịch..." : "Dịch AI"}
+                                  </button>
+                                )}
                               </div>
+                              {translationError && (
+                                <div
+                                  className={`mt-1.5 flex items-start gap-1 text-[10px] ${
+                                    isInbound ? "text-rose-600" : "text-rose-100"
+                                  }`}
+                                >
+                                  <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+                                  <span>{translationError}</span>
+                                </div>
+                              )}
                             </>
                           )}
                         </div>

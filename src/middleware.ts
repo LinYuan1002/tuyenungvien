@@ -52,6 +52,16 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
+  // Performance: protected API route handlers already verify the session
+  // themselves via requireAuth/requirePermission/requireRole (and persist
+  // refreshed cookies in Route Handlers). Skipping the duplicate Supabase Auth
+  // network round-trip here cuts latency on every interactive fetch and inbox
+  // poll without relaxing authorization.
+  const skipDuplicateApiAuth: boolean = routeKind === "protected_api";
+  if (skipDuplicateApiAuth) {
+    return NextResponse.next();
+  }
+
   let response = NextResponse.next({ request });
 
   const supabase = createServerClient(supabaseUrl, publishableKey, {
@@ -93,6 +103,8 @@ export async function middleware(request: NextRequest) {
   }
 
   if (!user) {
+    // Defense-in-depth: API routes are skipped above, but this keeps the
+    // middleware fail-closed if route classification ever changes.
     if (routeKind === "protected_api") {
       return NextResponse.json(
         {

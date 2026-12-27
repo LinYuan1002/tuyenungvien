@@ -171,11 +171,13 @@ export async function getCandidateDetail(
   supabase: SupabaseClient,
   id: string
 ): Promise<CandidateDetailBundle> {
-  const candidate = await getCandidateById(supabase, id);
-
-  const [docsRes, appsRes, messagesRes, legacyConvsRes, actsRes, apprRes] = await Promise.all([
-    supabase
-      .from("documents")
+  // Run the candidate row + all related subqueries in ONE round-trip instead of
+  // waiting for the candidate row before firing the subqueries.
+  const [candidateRes, docsRes, appsRes, messagesRes, legacyConvsRes, actsRes, apprRes] =
+    await Promise.all([
+      supabase.from("candidates").select("*").eq("id", id).single(),
+      supabase
+        .from("documents")
       .select(
         "id, doc_type, file_name, storage_path, mime_type, expires_at, verified_at, created_at"
       )
@@ -221,6 +223,11 @@ export async function getCandidateDetail(
       .limit(100),
   ]);
 
+  if (candidateRes.error) {
+    throw classifyPostgrestError(candidateRes.error, "ứng viên");
+  }
+  const candidate = candidateRes.data as CandidateRecord;
+
   const subqueryError =
     docsRes.error ?? appsRes.error ?? messagesRes.error ?? legacyConvsRes.error ?? actsRes.error ?? apprRes.error;
   if (subqueryError) {
@@ -241,11 +248,18 @@ export async function getCandidateDetail(
   if (threadIds.length > 0) {
     const { data: threads } = await supabase
       .from("conversations")
-      .select("id, channel")
+      .select("id, channel, metadata")
       .eq("record_kind", "thread")
       .in("id", threadIds);
     for (const thread of threads ?? []) {
-      threadChannelMap.set(thread.id as string, thread.channel as string);
+      const metadata = (thread.metadata ?? null) as {
+        channel_code?: unknown;
+      } | null;
+      const channelCode =
+        metadata && typeof metadata.channel_code === "string" && metadata.channel_code
+          ? metadata.channel_code
+          : (thread.channel as string);
+      threadChannelMap.set(thread.id as string, channelCode);
     }
   }
 
@@ -355,6 +369,10 @@ export async function addCandidateConversation(
   const conversationId = await getOrCreateCandidateThread(supabase, {
     candidateId,
     channel: input.channel,
+    // Deterministic per-channel key so manual logs for Messenger and Instagram
+    // (both sharing the legacy `facebook` column value) never collide on the
+    // thread uniqueness index.
+    externalThreadId: `candidate-log:${input.channel}`,
   });
   const message = await appendThreadMessage(supabase, {
     conversationId,

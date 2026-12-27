@@ -42,20 +42,24 @@ interface ActivityEntry {
 
 const SAMPLE_PROMPTS = [
   {
-    label: "VI · Điều kiện Tokutei",
-    text: "Em tên Minh, người Việt Nam, có N4 rồi. Cho em hỏi điều kiện đi Tokutei ngành Nhà hàng cần gì ạ?",
+    label: "ID · Syarat Tokutei",
+    text: "Halo, saya Budi dari Indonesia, lulus N4 dan sertifikat Kaigo. Bagaimana proses rekrutmen Tokutei Ginou?",
+  },
+  {
+    label: "ID · Biaya & Berkas",
+    text: "Selamat pagi kak, saya Siti dari Surabaya. Apakah ada biaya pendaftaran Tokutei Ginou? Dokumen apa saja yang perlu disiapkan?",
   },
   {
     label: "JA · 必要書類",
     text: "こんにちは。今日本に留学中でN3を持っています。特定技能の面接から申請まで必要な書類を教えてください。",
   },
   {
-    label: "ID · Syarat Tokutei",
-    text: "Halo, saya Budi dari Indonesia, lulus N4 dan sertifikat Kaigo. Bagaimana proses rekrutmen Tokutei Ginou?",
+    label: "VI · Điều kiện Tokutei",
+    text: "Em tên Minh, có N4 rồi. Cho em hỏi điều kiện đi Tokutei ngành Nhà hàng cần gì ạ?",
   },
   {
     label: "Pháp lý · Overstay",
-    text: "Trước đây em từng ở quá hạn visa 2 tháng ở Nhật và đã về nước, bây giờ có xin lại visa Tokutei được không?",
+    text: "Trước đây tôi từng ở quá hạn visa 2 tháng ở Nhật và đã về nước, bây giờ có xin lại visa Tokutei được không?",
   },
   {
     label: "Thiếu dữ liệu · Đơn cụ thể",
@@ -606,7 +610,7 @@ export function CommunicationChat() {
             placeholder={
               humanTakeover
                 ? `Nhập phản hồi trực tiếp với tư cách ${staffName}...`
-                : "Nhập câu hỏi ứng viên (Tiếng Việt / 日本語 / Bahasa Indonesia)..."
+                : "Nhập câu hỏi ứng viên Indonesia (Bahasa Indonesia / English / 日本語 / Tiếng Việt)..."
             }
             className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 focus:border-teal-500 focus:bg-white focus:outline-none"
           />

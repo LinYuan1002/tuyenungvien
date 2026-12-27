@@ -72,3 +72,13 @@
 1. Ứng viên Indonesia nhắn WhatsApp/Messenger: *"Halo Kak, saya mau daftar Tokutei Ginou Kaigo."*
 2. Webhook `/api/webhooks/meta` xác thực chữ ký `X-Hub-Signature-256`, chống trùng qua `channel_webhook_events`, tự tạo hồ sơ lead (nếu ứng viên mới), lưu nguyên văn tiếng Indonesia, dịch sang **Tiếng Việt** và tạo sẵn bản nháp trả lời tiếng Indonesia chờ duyệt.
 3. Bạn mở **`/inbox`** trên Recruitment OS → đọc bằng **Tiếng Việt**, gõ trả lời bằng **Tiếng Việt** (hoặc dùng bản nháp AI), kiểm tra bản dịch tiếng Indonesia → bấm **Duyệt & Gửi ngay** → tin nhắn bay thẳng về WhatsApp/Messenger của ứng viên!
+
+
+---
+
+## 4. Kết nối WhatsApp Web bằng mã QR (tùy chọn, KHÔNG chính thức)
+
+Ngoài WhatsApp Business Cloud API chính thức ở trên, Recruitment OS còn hỗ trợ cầu nối tự vận hành (`npm run wa:bridge`) để liên kết thiết bị WhatsApp Web bằng mã QR trong **Settings → WhatsApp Web — Quét mã QR** (chỉ `SUPER_ADMIN` / `ADMIN`), tự đồng bộ tin vào `/inbox`, tự dịch Tiếng Việt và giữ nguyên nguyên tắc **Duyệt trước khi gửi**.
+
+- Hướng dẫn đầy đủ, cảnh báo rủi ro khóa số, giới hạn serverless và xử lý sự cố: [`docs/WHATSAPP_WEB_QR_BRIDGE.md`](./WHATSAPP_WEB_QR_BRIDGE.md).
+- Đây là giao thức **không chính thức** (Baileys), không thay thế Cloud API cho hotline doanh nghiệp; chỉ dùng thử nghiệm với số phụ, không gửi hàng loạt.

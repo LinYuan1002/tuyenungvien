@@ -29,6 +29,20 @@ export const TOKUTEI_SECTORS: readonly TokuteiSector[] = [
 export const JLPT_LEVELS = ["N1", "N2", "N3", "N4", "N5", "JFT-Basic", "NONE"] as const;
 export type JlptLevel = (typeof JLPT_LEVELS)[number];
 
+/**
+ * Current recruitment scope: candidates are sourced from Indonesia for Japan
+ * Tokutei Ginou roles. Existing records of other nationalities remain readable
+ * and editable, while all new defaults target Indonesia.
+ */
+export const DEFAULT_CANDIDATE_NATIONALITY = "Indonesia" as const;
+
+/**
+ * Legacy `candidate_location_status` enum keys are kept for DB backward
+ * compatibility. `vietnam` represents the candidate's home country / outside
+ * Japan (now shown in UI as Indonesia).
+ */
+export const HOME_COUNTRY_LOCATION_STATUS = "vietnam" as const;
+
 export const PIPELINE_STAGES = [
   { key: "sourcing", labelVi: "Thu thập hồ sơ", labelJa: "応募・集客" },
   { key: "screening", labelVi: "Sàng lọc AI", labelJa: "一次選考" },
@@ -117,3 +131,338 @@ export const JAPAN_PREFECTURES: readonly JapanPrefecture[] = [
   { name: "Kagoshima", nameJa: "鹿児島県", region: "Kyushu & Okinawa" },
   { name: "Okinawa", nameJa: "沖縄県", region: "Kyushu & Okinawa" },
 ] as const;
+
+/**
+ * Candidate location options shown in UI. The legacy DB enum key `vietnam`
+ * is intentionally kept (see `HOME_COUNTRY_LOCATION_STATUS`) and rendered as
+ * Indonesia because current recruitment scope is Indonesia.
+ */
+export const CANDIDATE_LOCATION_OPTIONS = [
+  {
+    value: HOME_COUNTRY_LOCATION_STATUS,
+    label: "Tại Indonesia / Ngoài Nhật (chưa sang Nhật)",
+    shortLabel: "Tại Indonesia (chưa sang Nhật)",
+    inJapan: false,
+  },
+  {
+    value: "japan_tts",
+    label: "Tại Nhật — Thực tập sinh (TTS)",
+    shortLabel: "Tại Nhật (TTS)",
+    inJapan: true,
+  },
+  {
+    value: "japan_student",
+    label: "Tại Nhật — Du học sinh",
+    shortLabel: "Tại Nhật (Du học sinh)",
+    inJapan: true,
+  },
+  {
+    value: "japan_tokutei",
+    label: "Tại Nhật — Đang là Tokutei",
+    shortLabel: "Tại Nhật (Tokutei)",
+    inJapan: true,
+  },
+  {
+    value: "other",
+    label: "Khác (chưa xác định nơi ở)",
+    shortLabel: "Khác",
+    inJapan: false,
+  },
+] as const;
+
+export type CandidateLocationStatus =
+  (typeof CANDIDATE_LOCATION_OPTIONS)[number]["value"];
+
+export function getLocationStatusLabel(value: string | null | undefined): string {
+  const found = CANDIDATE_LOCATION_OPTIONS.find((opt) => opt.value === value);
+  if (found) return found.label;
+  return value?.trim() ? value : "—";
+}
+
+export function getLocationStatusShortLabel(
+  value: string | null | undefined
+): string {
+  const found = CANDIDATE_LOCATION_OPTIONS.find((opt) => opt.value === value);
+  if (found) return found.shortLabel;
+  return value?.trim() ? value : "—";
+}
+
+/**
+ * Only candidates currently in Japan (TTS / du học sinh / Tokutei) need
+ * prefecture, visa type and visa expiry fields. Candidates still in Indonesia
+ * don't have them yet. Legacy `other` keeps fields visible (optional).
+ */
+export function shouldShowJapanResidenceFields(
+  locationStatus: string | null | undefined
+): boolean {
+  return locationStatus !== HOME_COUNTRY_LOCATION_STATUS;
+}
+
+export function isJapanResidenceLocation(
+  value: string | null | undefined
+): boolean {
+  return (
+    value === "japan_tts" ||
+    value === "japan_student" ||
+    value === "japan_tokutei"
+  );
+}
+
+export const PENDING_SECTOR_CODE = "pending_classification" as const;
+
+/**
+ * Sectors commonly recruited from Indonesia — surfaced as quick-pick chips
+ * in the candidate form to speed up manual entry.
+ */
+export const INDONESIA_POPULAR_SECTOR_CODES = [
+  "kaigo",
+  "food_service",
+  "food_beverage_manufacturing",
+  "construction",
+  "agriculture",
+  "accommodation",
+] as const;
+
+const TOKUTEI_SECTOR_ALIASES: Readonly<Record<string, string>> = {
+  industrial_products: "industrial_manufacturing",
+  auto_maintenance: "auto_repair",
+  fisheries: "fishery",
+  food_manufacturing: "food_beverage_manufacturing",
+};
+
+export function normalizeTokuteiSectorCode(
+  raw: string | null | undefined
+): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "";
+  if (trimmed === PENDING_SECTOR_CODE) return trimmed;
+  const directAlias = TOKUTEI_SECTOR_ALIASES[trimmed];
+  if (directAlias) return directAlias;
+  if (TOKUTEI_SECTORS.some((s) => s.code === trimmed)) return trimmed;
+  // Tolerate legacy/AI variants like "food-beverage-manufacturing" or
+  // "Food Service" and resolve them to the canonical sector code.
+  const slug = trimmed.toLowerCase().replace(/[\s\-]+/g, "_");
+  if (slug === PENDING_SECTOR_CODE) return slug;
+  const slugAlias = TOKUTEI_SECTOR_ALIASES[slug];
+  if (slugAlias) return slugAlias;
+  if (TOKUTEI_SECTORS.some((s) => s.code === slug)) return slug;
+  return trimmed;
+}
+
+export function getTokuteiSectorNameVi(code: string | null | undefined): string {
+  const normalized = normalizeTokuteiSectorCode(code);
+  if (!normalized) return "—";
+  if (normalized === PENDING_SECTOR_CODE) return "Chờ phân loại ngành";
+  const found = TOKUTEI_SECTORS.find((s) => s.code === normalized);
+  return found ? found.nameVi : normalized;
+}
+
+export function getTokuteiSectorLabel(code: string | null | undefined): string {
+  const normalized = normalizeTokuteiSectorCode(code);
+  if (!normalized) return "—";
+  if (normalized === PENDING_SECTOR_CODE) return "Chờ phân loại ngành";
+  const found = TOKUTEI_SECTORS.find((s) => s.code === normalized);
+  return found ? `${found.nameVi} (${found.nameJa})` : normalized;
+}
+
+export const JLPT_LEVEL_LABELS: Readonly<Record<string, string>> = {
+  N1: "N1 — Thành thạo",
+  N2: "N2 — Khá",
+  N3: "N3 — Trung cấp",
+  N4: "N4 — Tối thiểu Tokutei",
+  N5: "N5 — Sơ cấp",
+  "JFT-Basic": "JFT-Basic — Tương đương N4",
+  NONE: "Chưa có chứng chỉ",
+};
+
+export function getJlptLabel(level: string | null | undefined): string {
+  if (!level || level === "NONE") return "Chưa có chứng chỉ";
+  return JLPT_LEVEL_LABELS[level] ?? level;
+}
+
+export function getJlptShortLabel(level: string | null | undefined): string {
+  if (!level || level === "NONE") return "Chưa có";
+  return level;
+}
+
+export function isTokuteiLanguageQualified(
+  level: string | null | undefined
+): boolean {
+  return ["N1", "N2", "N3", "N4", "JFT-Basic"].includes(level ?? "");
+}
+
+export function getGenderLabel(gender: string | null | undefined): string {
+  if (gender === "male") return "Nam";
+  if (gender === "female") return "Nữ";
+  if (gender === "other") return "Khác";
+  return gender?.trim() ? gender : "—";
+}
+
+export function getPipelineStageLabel(stage: string | null | undefined): string {
+  const found = PIPELINE_STAGES.find((s) => s.key === stage);
+  return found ? `${found.labelVi} (${found.labelJa})` : stage || "—";
+}
+
+/**
+ * Channel labels for contact history / source channel. Accepts both canonical
+ * omnichannel codes (`whatsapp`, `messenger`, `instagram`, `zalo_oa`, ...) and
+ * legacy `conversations.channel` keys (`facebook`, `phone`, `internal`, ...).
+ */
+export const CONTACT_CHANNEL_LABELS_VI: Readonly<Record<string, string>> = {
+  whatsapp: "WhatsApp",
+  messenger: "Messenger",
+  facebook: "Messenger",
+  instagram: "Instagram",
+  phone: "Điện thoại",
+  zalo: "Zalo",
+  zalo_oa: "Zalo OA",
+  line: "LINE",
+  email: "Email",
+  internal: "Nội bộ",
+  ai_copilot: "AI Copilot",
+  website_chat: "Website",
+  manual: "Nhập thủ công",
+  n8n: "Tự động (n8n)",
+  other: "Khác",
+};
+
+export function getContactChannelLabel(
+  channel: string | null | undefined
+): string {
+  const key = (channel ?? "").trim().toLowerCase();
+  if (!key) return "—";
+  return CONTACT_CHANNEL_LABELS_VI[key] ?? channel!.trim();
+}
+
+export const DOCUMENT_TYPE_LABELS_VI: Readonly<Record<string, string>> = {
+  cv: "CV",
+  rirekisho: "Sơ yếu lý lịch (Rirekisho)",
+  passport: "Hộ chiếu",
+  zairyu_card: "Thẻ cư trú (Zairyu Card)",
+  jlpt_certificate: "Chứng chỉ JLPT",
+  tokutei_certificate: "Chứng chỉ kỹ năng Tokutei",
+  coe_application: "Hồ sơ COE",
+  employment_contract: "Hợp đồng lao động",
+  other: "Khác",
+};
+
+export function getDocumentTypeLabel(
+  docType: string | null | undefined
+): string {
+  const key = (docType ?? "").trim().toLowerCase();
+  if (!key) return "—";
+  return DOCUMENT_TYPE_LABELS_VI[key] ?? docType!.trim();
+}
+
+export const APPROVAL_TYPE_LABELS_VI: Readonly<Record<string, string>> = {
+  rirekisho_release: "Gửi Rirekisho",
+  employer_submission: "Gửi doanh nghiệp",
+  naitei_offer: "Đề nghị Naitei",
+  coe_submission: "Nộp hồ sơ COE",
+  candidate_deletion: "Xóa hồ sơ ứng viên",
+  ai_override: "Duyệt nội dung AI",
+  outbound_reply: "Gửi tin nhắn tư vấn",
+  profile_update: "Cập nhật hồ sơ",
+  followup_reminder: "Nhắc chăm sóc",
+};
+
+export function getApprovalTypeLabel(
+  approvalType: string | null | undefined
+): string {
+  const key = (approvalType ?? "").trim().toLowerCase();
+  if (!key) return "—";
+  return APPROVAL_TYPE_LABELS_VI[key] ?? approvalType!.trim();
+}
+
+export const ACTIVITY_TYPE_LABELS_VI: Readonly<Record<string, string>> = {
+  note: "Ghi chú",
+  call: "Cuộc gọi",
+  follow_up: "Lịch chăm sóc",
+  interview: "Phỏng vấn",
+  document_check: "Kiểm tra giấy tờ",
+  stage_change: "Đổi trạng thái",
+  ai_screening: "Sàng lọc AI",
+  n8n_event: "Sự kiện tự động",
+};
+
+export function getActivityTypeLabel(
+  activityType: string | null | undefined
+): string {
+  const key = (activityType ?? "").trim().toLowerCase();
+  if (!key) return "—";
+  return ACTIVITY_TYPE_LABELS_VI[key] ?? activityType!.trim();
+}
+
+/**
+ * Normalizes common Indonesian phone formats to E.164 (`+62...`):
+ * `0812-3456-7890`, `62812...`, `812...` -> `+62812...`.
+ * Non-Indonesian numbers (e.g. `+84...`, `+81...`) are returned unchanged.
+ */
+export function normalizeIndonesianPhone(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const compact = trimmed.replace(/[\s().-]/g, "");
+  if (!/^\+?\d+$/.test(compact)) return trimmed;
+  if (compact.startsWith("+62")) {
+    const rest = compact.slice(3);
+    return rest ? `+62${rest}` : trimmed;
+  }
+  if (compact.startsWith("62") && compact.length >= 10) {
+    return `+62${compact.slice(2)}`;
+  }
+  if (compact.startsWith("08")) {
+    return `+62${compact.slice(1)}`;
+  }
+  // Common shorthand: "81234567890" (Indonesian mobile without leading 0).
+  if (compact.startsWith("8") && compact.length >= 9 && compact.length <= 13) {
+    return `+62${compact}`;
+  }
+  return trimmed;
+}
+
+export function isLikelyIndonesianPhone(raw: string): boolean {
+  if (!raw.trim()) return false;
+  const normalized = normalizeIndonesianPhone(raw);
+  return /^\+62\d{7,13}$/.test(normalized);
+}
+
+export function isValidDateOnly(value: string): boolean {
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  const parts = trimmed.split("-");
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    !Number.isNaN(date.getTime()) &&
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+export function toLocalDateOnly(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+export function calculateAgeYears(
+  dateOfBirth: string | null | undefined,
+  today: Date = new Date()
+): number | null {
+  const value = (dateOfBirth ?? "").trim();
+  if (!isValidDateOnly(value)) return null;
+  const parts = value.split("-");
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  let age = today.getFullYear() - year;
+  const monthDiff = today.getMonth() + 1 - month;
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < day)) {
+    age -= 1;
+  }
+  return age;
+}

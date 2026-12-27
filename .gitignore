@@ -47,3 +47,7 @@ next-env.d.ts
 
 # supabase local
 supabase/.temp
+
+# WhatsApp Web (QR) self-hosted bridge session & local state (NEVER commit)
+.wa-web-auth/
+.wa-web-data/

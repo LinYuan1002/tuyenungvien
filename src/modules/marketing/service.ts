@@ -4,7 +4,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   classifyGeminiError,
   GeminiServiceError,
-  getGeminiClient,
   getGeminiModel,
   sanitizeGeminiErrorDetail,
 } from "@/lib/ai/gemini";
@@ -22,24 +21,17 @@ import { resolveSocialCredentials } from "@/modules/omnichannel/channel-credenti
 import {
   buildMarketingContentSystemPrompt,
   buildMarketingContentUserPrompt,
+  type GeneratedMarketingContent,
   type MarketingContentRequest,
+  type StoryboardScene,
 } from "./prompts";
+import {
+  buildLocalMarketingContent,
+  LOCAL_FALLBACK_MODEL,
+  LOCAL_QUICK_MODEL,
+} from "./fallback";
 
-export interface GeneratedMarketingContent {
-  headline: string;
-  caption: string;
-  hashtags: string[];
-  callToAction: string;
-  vietnameseSummary: string;
-  imagePrompt: string;
-  videoPrompt: string;
-  storyboard: Array<{
-    second: string;
-    visual: string;
-    voiceover: string;
-  }>;
-  model: string;
-}
+export type { GeneratedMarketingContent } from "./prompts";
 
 export interface GeneratedMarketingImage {
   mimeType: string;
@@ -201,13 +193,8 @@ const MARKETING_CONTENT_RESPONSE_FORMAT = {
   },
 } as const;
 
-export function parseMarketingContentJson(
-  rawText: string,
-  model: string
-): GeneratedMarketingContent {
+function extractJsonObject(rawText: string): Record<string, unknown> | null {
   const cleaned = stripJsonFences(rawText);
-  let parsed: Partial<GeneratedMarketingContent> = {};
-
   const candidatesToTry = [cleaned];
   const braceMatch = cleaned.match(/\{[\s\S]*\}/);
   if (braceMatch && braceMatch[0] !== cleaned) {
@@ -218,183 +205,379 @@ export function parseMarketingContentJson(
     const attempts = [candidate, candidate.replace(/,\s*([}\]])/g, "$1")];
     for (const attempt of attempts) {
       try {
-        const obj = JSON.parse(attempt);
+        const obj: unknown = JSON.parse(attempt);
         if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-          parsed = obj as Partial<GeneratedMarketingContent>;
-          break;
+          return obj as Record<string, unknown>;
         }
       } catch {
         // Try next candidate or fall back cleanly to safe defaults
       }
     }
-    if (Object.keys(parsed).length > 0) break;
   }
+  return null;
+}
+
+function hasStructuredMarketingJson(rawText: string): boolean {
+  const obj = extractJsonObject(rawText);
+  if (!obj) return false;
+  const headline = typeof obj.headline === "string" ? obj.headline.trim() : "";
+  const caption = typeof obj.caption === "string" ? obj.caption.trim() : "";
+  return headline.length >= 4 || caption.length >= 20;
+}
+
+function pickText(value: unknown, fallbackText: string): string {
+  return typeof value === "string" && value.trim()
+    ? value.trim()
+    : fallbackText;
+}
+
+const MAX_PROMPT_LENGTH = 1480;
+
+function clampMarketingPrompt(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length <= MAX_PROMPT_LENGTH) return trimmed;
+  return `${trimmed.slice(0, MAX_PROMPT_LENGTH - 3).trimEnd()}...`;
+}
+
+const DEFAULT_MARKETING_IMAGE_PROMPT =
+  "Clean modern recruitment poster in Japan, bright natural daylight, smiling skilled workers in modern Japanese workplace, structured info badge layout, high resolution photography, no watermark";
+
+const DEFAULT_MARKETING_VIDEO_PROMPT =
+  "Cinematic vertical 9:16 recruitment video in Japan, smooth camera motion showing modern workplace and clean Japanese cityscape in bright morning sunlight";
+
+export function parseMarketingContentJson(
+  rawText: string,
+  model: string,
+  req?: MarketingContentRequest | null,
+  signature?: string | null
+): GeneratedMarketingContent {
+  const parsed = (extractJsonObject(rawText) ??
+    {}) as Partial<GeneratedMarketingContent>;
+  const localFallback = req
+    ? buildLocalMarketingContent(req, { signature })
+    : null;
+
+  const parsedStoryboard: StoryboardScene[] = Array.isArray(parsed.storyboard)
+    ? parsed.storyboard
+        .filter(
+          (s): s is StoryboardScene =>
+            Boolean(
+              s &&
+                typeof s.second === "string" &&
+                s.second.trim() &&
+                typeof s.visual === "string" &&
+                s.visual.trim()
+            )
+        )
+        .slice(0, 5)
+        .map((s) => ({
+          second: s.second.trim(),
+          visual: s.visual.trim(),
+          voiceover: typeof s.voiceover === "string" ? s.voiceover.trim() : "",
+        }))
+    : [];
+
+  const parsedHashtags =
+    Array.isArray(parsed.hashtags) && parsed.hashtags.length > 0
+      ? sanitizeHashtags(parsed.hashtags)
+      : null;
 
   return {
-    headline:
-      typeof parsed.headline === "string" && parsed.headline.trim()
-        ? parsed.headline.trim()
-        : "Cơ hội việc làm tại Nhật Bản",
-    caption:
-      typeof parsed.caption === "string" && parsed.caption.trim()
-        ? parsed.caption.trim()
-        : "Cơ hội việc làm Tokutei Ginou tại Nhật Bản.",
-    hashtags: sanitizeHashtags(parsed.hashtags),
-    callToAction:
-      typeof parsed.callToAction === "string" && parsed.callToAction.trim()
-        ? parsed.callToAction.trim()
-        : "Nhắn tin ngay để được tư vấn miễn phí!",
-    vietnameseSummary:
-      typeof parsed.vietnameseSummary === "string" &&
-      parsed.vietnameseSummary.trim()
-        ? parsed.vietnameseSummary.trim()
-        : "Nội dung tuyển dụng chuẩn hóa theo đơn hàng.",
-    imagePrompt:
-      typeof parsed.imagePrompt === "string" && parsed.imagePrompt.trim()
-        ? parsed.imagePrompt.trim()
-        : "Clean modern recruitment poster in Japan, bright natural daylight, smiling skilled workers in modern Japanese workplace, structured info badge layout, high resolution photography, no watermark",
-    videoPrompt:
-      typeof parsed.videoPrompt === "string" && parsed.videoPrompt.trim()
-        ? parsed.videoPrompt.trim()
-        : "Cinematic vertical 9:16 recruitment video in Japan, smooth camera motion showing modern workplace and clean Japanese cityscape in bright morning sunlight",
-    storyboard: Array.isArray(parsed.storyboard)
-      ? parsed.storyboard
-          .filter(
-            (s): s is { second: string; visual: string; voiceover: string } =>
-              Boolean(
-                s &&
-                  typeof s.second === "string" &&
-                  s.second.trim() &&
-                  typeof s.visual === "string" &&
-                  s.visual.trim()
-              )
-          )
-          .slice(0, 5)
-          .map((s) => ({
-            second: s.second.trim(),
-            visual: s.visual.trim(),
-            voiceover: typeof s.voiceover === "string" ? s.voiceover.trim() : "",
-          }))
-      : [],
+    headline: pickText(
+      parsed.headline,
+      localFallback?.headline ?? "Cơ hội việc làm tại Nhật Bản"
+    ),
+    caption: pickText(
+      parsed.caption,
+      localFallback?.caption ?? "Cơ hội việc làm Tokutei Ginou tại Nhật Bản."
+    ),
+    hashtags:
+      parsedHashtags ??
+      localFallback?.hashtags ?? ["#TokuteiGinou", "#KerjaDiJepang", "#RecruitmentOS"],
+    callToAction: pickText(
+      parsed.callToAction,
+      localFallback?.callToAction ?? "Nhắn tin ngay để được tư vấn miễn phí!"
+    ),
+    vietnameseSummary: pickText(
+      parsed.vietnameseSummary,
+      localFallback?.vietnameseSummary ?? "Nội dung tuyển dụng chuẩn hóa theo đơn hàng."
+    ),
+    imagePrompt: clampMarketingPrompt(
+      pickText(
+        parsed.imagePrompt,
+        localFallback?.imagePrompt ?? DEFAULT_MARKETING_IMAGE_PROMPT
+      )
+    ),
+    videoPrompt: clampMarketingPrompt(
+      pickText(
+        parsed.videoPrompt,
+        localFallback?.videoPrompt ?? DEFAULT_MARKETING_VIDEO_PROMPT
+      )
+    ),
+    storyboard:
+      parsedStoryboard.length > 0
+        ? parsedStoryboard
+        : (localFallback?.storyboard ?? []),
     model,
   };
 }
 
+async function runGeminiContentAttempt(params: {
+  apiKey: string;
+  model: string;
+  useSchema: boolean;
+  systemInstruction: string;
+  userPrompt: string;
+  timeoutMs: number;
+}): Promise<string> {
+  const client = new GoogleGenAI({
+    apiKey: params.apiKey,
+    httpOptions: { timeout: params.timeoutMs },
+  });
+  const supportsLowThinking =
+    params.model.startsWith("gemini-4-") ||
+    params.model.startsWith("gemini-3.5-");
+
+  const interaction = await client.interactions.create({
+    model: params.model,
+    system_instruction: params.systemInstruction,
+    input: params.userPrompt,
+    ...(params.useSchema
+      ? {
+          response_format:
+            MARKETING_CONTENT_RESPONSE_FORMAT as unknown as Record<string, unknown>,
+        }
+      : {}),
+    ...(supportsLowThinking
+      ? { generation_config: { thinking_level: "low" } }
+      : {}),
+    store: false,
+  });
+
+  return (interaction.output_text ?? "").trim();
+}
+
 export async function generateMarketingContent(
   req: MarketingContentRequest,
-  userContext?: { supabase: SupabaseClient; userId: string }
+  userContext?: { supabase: SupabaseClient; userId: string },
+  options?: { quick?: boolean }
 ): Promise<GeneratedMarketingContent> {
   const userProfile = userContext
-    ? await resolveUserAiProfile(userContext.supabase, userContext.userId)
+    ? await resolveUserAiProfile(
+        userContext.supabase,
+        userContext.userId
+      ).catch(() => null)
     : null;
   const personalizationBlock = buildPersonalizationPromptBlock(userProfile);
+  const signature = userProfile?.contactSignature?.trim() || null;
+
+  // Instant offline mode: zero AI calls, always succeeds using job order data.
+  if (options?.quick) {
+    return buildLocalMarketingContent(req, {
+      signature,
+      model: LOCAL_QUICK_MODEL,
+    });
+  }
+
   const systemInstruction = `${buildMarketingContentSystemPrompt()}${personalizationBlock}`;
   const userPrompt = buildMarketingContentUserPrompt(req);
 
-  // If the logged-in user configured a custom default AI provider (Gemini or OpenRouter), honor it first!
+  const attemptLog: string[] = [];
+  const errorNotes: string[] = [];
+
+  let userDefault: Awaited<ReturnType<typeof resolveUserAiProvider>> = null;
   if (userContext) {
-    const resolved = await resolveUserAiProvider(
-      userContext.supabase,
-      userContext.userId
-    );
-    if (resolved && resolved.source === "user_custom") {
-      try {
-        const customRes = await runCustomProviderText({
-          provider: resolved.provider,
-          apiKey: resolved.apiKey,
-          modelName: resolved.modelName,
-          systemInstruction,
-          input: userPrompt,
-          responseFormat:
-            resolved.provider === "gemini"
-              ? (MARKETING_CONTENT_RESPONSE_FORMAT as unknown as Record<string, unknown>)
-              : undefined,
-        });
+    try {
+      userDefault = await resolveUserAiProvider(
+        userContext.supabase,
+        userContext.userId
+      );
+    } catch {
+      userDefault = null;
+    }
+  }
+
+  // 1. Honor a user-configured OpenRouter default first; if it fails, still try Gemini keys below.
+  if (
+    userContext &&
+    userDefault &&
+    userDefault.source === "user_custom" &&
+    userDefault.provider === "openrouter"
+  ) {
+    try {
+      const customRes = await runCustomProviderText({
+        provider: "openrouter",
+        apiKey: userDefault.apiKey,
+        modelName: userDefault.modelName,
+        systemInstruction,
+        input: userPrompt,
+        responseFormat: { type: "json_object" },
+      });
+      if (hasStructuredMarketingJson(customRes.text)) {
         return parseMarketingContentJson(
           customRes.text,
-          `${resolved.provider}:${customRes.model}`
+          `openrouter:${customRes.model}`,
+          req,
+          signature
         );
-      } catch (err) {
-        if (resolved.provider === "gemini") {
-          throw classifyGeminiError(err, resolved.modelName);
-        }
-        throw new GeminiServiceError({
-          code: "UNKNOWN_ERROR",
-          message: "Không thể tạo nội dung từ nhà cung cấp AI cá nhân.",
-          httpStatus: 502,
-          hint: err instanceof Error
-            ? sanitizeGeminiErrorDetail(err.message)
-            : "Kiểm tra lại API Key / Model cá nhân trong Settings → API Key AI.",
-          cause: err,
-        });
       }
+      attemptLog.push(`openrouter:${userDefault.modelName}:json-không-hợp-lệ`);
+      errorNotes.push("OpenRouter không trả về JSON hợp lệ.");
+    } catch (err) {
+      const safeDetail = sanitizeGeminiErrorDetail(
+        err instanceof Error ? err.message : String(err)
+      );
+      attemptLog.push(`openrouter:${userDefault.modelName}:lỗi`);
+      errorNotes.push(
+        safeDetail
+          ? `OpenRouter: ${safeDetail}`
+          : "OpenRouter cá nhân không phản hồi."
+      );
     }
   }
 
-  const primaryModel = getGeminiModel();
-  const candidates = Array.from(
-    new Set([primaryModel, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+  // 2. Gemini chain across ALL usable keys: user's active BYOK keys first, then server key.
+  let keyCandidates: Awaited<ReturnType<typeof resolveGeminiApiKeys>> = [];
+  try {
+    keyCandidates = await resolveGeminiApiKeys(userContext);
+  } catch {
+    keyCandidates = [];
+  }
+
+  const modelCandidates = Array.from(
+    new Set(
+      [
+        userDefault?.source === "user_custom" && userDefault.provider === "gemini"
+          ? userDefault.modelName
+          : null,
+        getGeminiModel(),
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+      ].filter((m): m is string => Boolean(m && m.trim()))
+    )
   );
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (keyCandidates.length === 0) {
+    errorNotes.push(
+      "Chưa có Gemini API Key hợp lệ (kiểm tra Settings → API Key AI hoặc biến GEMINI_API_KEY)."
+    );
+  }
 
-  let usedModel = primaryModel;
-  let lastError: unknown = null;
   const startedAt = Date.now();
   const DEADLINE_MS = 45_000;
+  let haltedForSafety = false;
+  let lastUsedModel = modelCandidates[0] ?? getGeminiModel();
+  let lastClassified: GeminiServiceError | null = null;
 
-  try {
-    for (const model of candidates) {
-      const remainingMs = DEADLINE_MS - (Date.now() - startedAt);
-      if (remainingMs < 5_000) {
-        break;
-      }
-      usedModel = model;
-      try {
-        const client = apiKey
-          ? new GoogleGenAI({
-              apiKey,
-              httpOptions: { timeout: Math.min(22_000, remainingMs) },
-            })
-          : getGeminiClient();
-        const supportsLowThinking =
-          model.startsWith("gemini-4-") || model.startsWith("gemini-3.5-");
-        const interaction = await client.interactions.create({
-          model,
-          system_instruction: systemInstruction,
-          input: userPrompt,
-          response_format:
-            MARKETING_CONTENT_RESPONSE_FORMAT as unknown as Record<string, unknown>,
-          ...(supportsLowThinking
-            ? { generation_config: { thinking_level: "low" } }
-            : {}),
-          store: false,
-        });
+  for (const keyItem of keyCandidates) {
+    if (haltedForSafety) break;
+    let keyRejected = false;
 
-        const rawText = (interaction.output_text ?? "").trim();
-        return parseMarketingContentJson(rawText, model);
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message.toLowerCase() : "";
-        const retryable =
-          msg.includes("429") ||
-          msg.includes("503") ||
-          msg.includes("quota") ||
-          msg.includes("high demand") ||
-          msg.includes("service_unavailable") ||
-          msg.includes("unusable") ||
-          msg.includes("timeout") ||
-          msg.includes("abort");
-        if (!retryable) {
-          throw err;
+    for (const model of modelCandidates) {
+      if (haltedForSafety || keyRejected) break;
+      if (DEADLINE_MS - (Date.now() - startedAt) < 5_000) break;
+
+      lastUsedModel = model;
+      let useSchema = true;
+      let modelFinished = false;
+
+      for (
+        let attempt = 0;
+        attempt < 2 && !modelFinished && !haltedForSafety && !keyRejected;
+        attempt++
+      ) {
+        const remainingMs = DEADLINE_MS - (Date.now() - startedAt);
+        if (remainingMs < 5_000) {
+          modelFinished = true;
+          break;
+        }
+
+        try {
+          const rawText = await runGeminiContentAttempt({
+            apiKey: keyItem.apiKey,
+            model,
+            useSchema,
+            systemInstruction,
+            userPrompt,
+            timeoutMs: Math.min(22_000, remainingMs),
+          });
+
+          if (rawText && hasStructuredMarketingJson(rawText)) {
+            const parsed = parseMarketingContentJson(
+              rawText,
+              `gemini:${model}`,
+              req,
+              signature
+            );
+            if (!parsed.imagePrompt.trim() || !parsed.videoPrompt.trim()) {
+              const local = buildLocalMarketingContent(req, { signature });
+              parsed.imagePrompt = parsed.imagePrompt.trim() || local.imagePrompt;
+              parsed.videoPrompt = parsed.videoPrompt.trim() || local.videoPrompt;
+              if (parsed.storyboard.length === 0) {
+                parsed.storyboard = local.storyboard;
+              }
+            }
+            return parsed;
+          }
+
+          attemptLog.push(`${model}:json-không-hợp-lệ`);
+          modelFinished = true;
+        } catch (err) {
+          const classified = classifyGeminiError(err, model);
+          lastClassified = classified;
+
+          if (classified.code === "SAFETY_BLOCKED") {
+            attemptLog.push(`${model}:SAFETY_BLOCKED`);
+            haltedForSafety = true;
+            modelFinished = true;
+            break;
+          }
+
+          if (
+            classified.code === "AUTH_ERROR" ||
+            classified.code === "MISSING_API_KEY"
+          ) {
+            attemptLog.push(`${model}:${classified.code}`);
+            keyRejected = true;
+            modelFinished = true;
+            break;
+          }
+
+          if (classified.code === "INVALID_REQUEST" && useSchema) {
+            // Some models/keys reject strict JSON-schema response_format:
+            // retry once on the same model with plain JSON instructions.
+            attemptLog.push(`${model}:INVALID_REQUEST→plain-json`);
+            useSchema = false;
+            continue;
+          }
+
+          attemptLog.push(`${model}:${classified.code}`);
+          modelFinished = true;
         }
       }
     }
-
-    throw lastError ?? new Error("All Gemini content models are unavailable.");
-  } catch (error) {
-    throw classifyGeminiError(error, usedModel);
   }
+
+  if (haltedForSafety) {
+    errorNotes.push("Gemini từ chối nội dung do bộ lọc an toàn.");
+  } else if (lastClassified) {
+    errorNotes.push(`Gemini (${lastUsedModel}): ${lastClassified.message}`);
+  }
+
+  if (attemptLog.length > 0) {
+    errorNotes.push(`Chi tiết: ${attemptLog.slice(-6).join(", ")}`);
+  }
+
+  const reason = sanitizeGeminiErrorDetail(
+    errorNotes.filter(Boolean).join(" · ") || "Gemini không phản hồi."
+  );
+
+  return buildLocalMarketingContent(req, {
+    signature,
+    model: LOCAL_FALLBACK_MODEL,
+    isFallback: true,
+    reason,
+  });
 }
 
 export type ImageAspectRatio = "1:1" | "4:5" | "9:16" | "16:9";
@@ -772,6 +955,8 @@ export async function getMarketingIntegrationFlags(userContext?: {
 
   return {
     gemini: geminiKeys.length > 0,
+    geminiUserKeyCount: geminiKeys.filter((k) => k.source === "user_custom").length,
+    geminiHasSystemKey: geminiKeys.some((k) => k.source === "system_default"),
     n8n: Boolean(
       process.env.N8N_WEBHOOK_BASE_URL?.trim() &&
         isUsableN8nSecret(process.env.N8N_WEBHOOK_SECRET)

@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { JLPT_LEVELS } from "@/lib/utils/tokutei";
+import {
+  DEFAULT_CANDIDATE_NATIONALITY,
+  HOME_COUNTRY_LOCATION_STATUS,
+  JLPT_LEVELS,
+} from "@/lib/utils/tokutei";
 
 export const CANDIDATE_LOCATION_VALUES = [
   "vietnam",
@@ -34,11 +38,18 @@ export const createCandidateSchema = z.object({
   phone: z.string().trim().min(6).max(30).optional().nullable(),
   date_of_birth: dateStringSchema.optional().nullable(),
   gender: z.enum(["male", "female", "other"]).optional().nullable(),
-  nationality: z.string().trim().min(2).max(80).default("Vietnam"),
+  nationality: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .default(DEFAULT_CANDIDATE_NATIONALITY),
   jlpt_level: z.enum(JLPT_LEVELS).default("NONE"),
   tokutei_sector: z.string().trim().min(2, "Cần chọn ngành Tokutei").max(80),
   tokutei_cert_passed: z.boolean().default(false),
-  location_status: z.enum(CANDIDATE_LOCATION_VALUES).default("vietnam"),
+  location_status: z
+    .enum(CANDIDATE_LOCATION_VALUES)
+    .default(HOME_COUNTRY_LOCATION_STATUS),
   current_prefecture: z.string().trim().max(80).optional().nullable(),
   visa_type: z.string().trim().max(80).optional().nullable(),
   visa_expires_at: dateStringSchema.optional().nullable(),
@@ -64,8 +75,19 @@ export const listCandidatesQuerySchema = z.object({
 
 export const createConversationSchema = z.object({
   channel: z
-    .enum(["internal", "zalo", "line", "facebook", "email", "phone", "ai_copilot"])
-    .default("phone"),
+    .enum([
+      "whatsapp",
+      "messenger",
+      "instagram",
+      "internal",
+      "zalo",
+      "line",
+      "facebook",
+      "email",
+      "phone",
+      "ai_copilot",
+    ])
+    .default("whatsapp"),
   direction: z.enum(["inbound", "outbound", "system"]).default("outbound"),
   sender_name: z.string().trim().min(1).max(120).default("Tư vấn viên"),
   content: z.string().trim().min(2, "Nội dung tư vấn quá ngắn").max(4000),

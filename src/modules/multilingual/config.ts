@@ -9,7 +9,8 @@ export interface LanguageConfig {
 
 /**
  * Config-driven multilingual registry.
- * Initial priorities: Bahasa Indonesia (id), Vietnamese (vi), Japanese (ja),
+ * Initial priorities: Bahasa Indonesia (id — primary candidate language for current
+ * Indonesia recruitment scope), Vietnamese (vi — staff review language), Japanese (ja),
  * extensible to additional candidate languages without code rewrites.
  */
 export const LANGUAGE_REGISTRY: readonly LanguageConfig[] = [
